@@ -39,5 +39,23 @@
         ]
       }
     ]
+  },
+  "enabledPlugins": {
+    "hallmark@hallmark": true,
+    "impeccable@impeccable": true
+  },
+  "extraKnownMarketplaces": {
+    "hallmark": {
+      "source": {
+        "source": "github",
+        "repo": "nutlope/hallmark"
+      }
+    },
+    "impeccable": {
+      "source": {
+        "source": "github",
+        "repo": "pbakaus/impeccable"
+      }
+    }
   }
 }
