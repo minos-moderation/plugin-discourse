@@ -73,9 +73,9 @@ jobs:
   # The specs that need Discourse (spec/requests, spec/jobs, spec/integration), run by
   # Discourse's own plugin workflow against core's `latest`. Its linting job is skipped:
   # the plugin's Gemfile carries rspec alone, without rubocop-discourse. The workflow is
-  # pinned to the commit its moving tag v1 named on 2026-10-28.
+  # pinned to the commit its moving tag v1 named on 2026-12-22.
   discourse:
-    uses: discourse/.github/.github/workflows/discourse-plugin.yml@83e5990bc53a4e0eddabda672558e29382072bd6  # v1
+    uses: discourse/.github/.github/workflows/discourse-plugin.yml@fe6821bdb0b55cb813183b1874b8f39669e7ff84  # v1
     with:
       name: minos-moderation
       skip_linting: true
