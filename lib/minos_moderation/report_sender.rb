@@ -38,6 +38,10 @@ module MinosModeration
     # What ends a run's sending of a kind: an answer that asks to wait, a key replaced.
     STOPS = %i[retry stop].freeze
 
+    # Seconds a withdrawal may wait for its confirmation before the administrators get a
+    # message (`AdminAlert`); a refusal sending again cannot cure tells them at once.
+    ALERT_AFTER_S = 3600
+
     # @param now [Integer] the clock, in seconds.
     # @return [void]
     def self.run(now = Time.now.to_i)
@@ -328,6 +332,10 @@ module MinosModeration
       end
       if outcome.kind != :withdrawn && claimed["code"] != outcome.code
         log("withdrawal of consent not confirmed, kept and sent again", outcome)
+      end
+      if outcome.kind == :refused ||
+           (outcome.kind == :retry && now - claimed["created_at"].to_i >= ALERT_AFTER_S)
+        AdminAlert.withdrawal_failed(http: outcome.http, code: outcome.code)
       end
       outcome.kind == :withdrawn ? :done : outcome.kind
     end

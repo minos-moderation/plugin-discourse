@@ -24,6 +24,15 @@ pl_PL:
     problem:
       minos_gateway_problem: "Minos — moderacja postów: %{szczegoly}. Do czasu naprawy posty są traktowane zgodnie z ustawieniem minos_failure_mode. <a href='%{base_path}/admin/site_settings/category/plugins?filter=minos'>Ustawienia wtyczki</a>"
       minos_consent_problem: "Minos — zgłoszenia błędnych werdyktów: %{szczegoly}. <a href='%{base_path}/admin/site_settings/category/plugins?filter=minos'>Ustawienia wtyczki</a>"
+  system_messages:
+    minos_withdrawal_failed:
+      subject_template: "Minos: wycofanie zgody na przekazywanie tekstów nie dociera do bramy"
+      text_body_template: |
+        Wtyczka Minos nie może potwierdzić u bramy Wergiliusz wycofania zgody na przekazywanie tekstów postów do sprawdzenia przez człowieka (ostatnio HTTP %{http}, kod %{kod}).
+
+        Dopóki brama go nie potwierdzi, teksty przekazane wcześniej mogą zostać u recenzentów. Wtyczka ponawia wycofanie (najrzadziej co godzinę), także przy wyłączonej wtyczce. Nie unieważniaj klucza API ani nie usuwaj wtyczki, dopóki z [pulpitu administratora](%{base_url}/admin) nie zniknie informacja „Minos — zgłoszenia błędnych werdyktów”. Gdy brama odpowiada, że nie zna klucza (kod brak_klucza), wycofania nie da się wysłać: poproś operatora usługi Minos o wycofanie zgłoszeń.
+
+        Ta wiadomość przychodzi najwyżej raz na dobę.
   reports:
     minos_moderation:
       title: "Minos — czas do werdyktu i werdykty"

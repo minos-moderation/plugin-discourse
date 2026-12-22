@@ -101,6 +101,9 @@ RSpec.describe "The plugin's locale files" do
     end
     expect(texts.dig("minos_moderation", "errors", "key_relayed")).to be_a(String)
     expect(texts.dig("dashboard", "problem", "minos_consent_problem")).to include("%{szczegoly}")
+    message = texts.dig("system_messages", "minos_withdrawal_failed")
+    expect(message["subject_template"]).to be_a(String)
+    expect(message["text_body_template"]).to include("%{http}", "%{kod}", "%{base_url}/admin")
   end
 
   it "says plainly what a report sends, and that the consent is off by default (R3)" do

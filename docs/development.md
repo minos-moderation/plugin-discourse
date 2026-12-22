@@ -34,7 +34,7 @@ Discourse. Every Discourse touch point sits in a thin class (`settings.rb`, `sto
 `new_post_handler.rb`, `submission.rb`, `receiver.rb`, `verdict_applier.rb`, `sweep.rb`,
 `minos_gateway_problem.rb`, `verdict_report.rb`, and for the reports of wrong verdicts
 `report_store.rb`, `moderator_decision.rb`, `report_sender.rb`, `consent.rb`,
-`api_key_validator.rb`, `minos_consent_problem.rb`). `verdict_report.rb` is the
+`api_key_validator.rb`, `minos_consent_problem.rb`, `admin_alert.rb`). `verdict_report.rb` is the
 administrator's Admin → Reports table (time to verdict, verdict counts), unrelated to the
 reports of wrong verdicts.
 
@@ -353,6 +353,10 @@ The shared rules R1-R7 of client-php `v0.3.0`, against its contract's
 - **The dashboard**: `MinosConsentProblem` (whatever the switch) names an open withdrawal
   with its last status and code, one waiting for another key, one for an unknown key, the
   last report refused as a wrong request, and a consented text the review refused.
+  A withdrawal refused in a way sending again cannot cure, or unconfirmed for an hour, also
+  sends the `admins` group a private message (`AdminAlert`, core's `GroupMessage` with
+  `system_messages.minos_withdrawal_failed`, at most daily; Discourse e-mails it by each
+  administrator's preferences): status and code only.
 
 What differs from the rules, and why:
 

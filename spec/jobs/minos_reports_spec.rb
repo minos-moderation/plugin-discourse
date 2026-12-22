@@ -517,6 +517,61 @@ RSpec.describe Jobs::MinosReports do
     end
   end
 
+  describe "the administrators' message about a withdrawal not getting through" do
+    before do
+      store.mark_relayed(key_fp, now - 60)
+      store.withdraw(key_fp, now)
+    end
+
+    def expect_message(http, code)
+      GroupMessage
+        .expects(:create)
+        .with do |group, type, opts|
+          group == Group[:admins].name && type == :minos_withdrawal_failed &&
+            opts[:limit_once_per] == 86_400 &&
+            opts[:message_params] == { http: http, kod: code }
+        end
+        .once
+    end
+
+    it "goes at once for a refusal sending again cannot cure, with status and code only" do
+      expect_message("401", "brak_klucza")
+      stub_request(:post, withdrawal_url).to_return(refusal(401, "brak_klucza"))
+      run
+    end
+
+    it "goes once the withdrawal has waited an hour, not before" do
+      calls = []
+      GroupMessage.stubs(:create).with { |*args| calls << args }
+      stub_request(:post, withdrawal_url).to_return(refusal(503, "wycofanie_niedostepne"))
+      run
+      expect(calls).to be_empty
+
+      run(now + 3600)
+      expect(calls.size).to eq(1)
+      expect(calls.first[2][:message_params]).to eq(http: "503", kod: "wycofanie_niedostepne")
+    end
+
+    it "never stops the withdrawal when it cannot be sent" do
+      GroupMessage.stubs(:create).raises(StandardError)
+      stub_request(:post, withdrawal_url).to_return(refusal(401, "brak_klucza"))
+      run
+      expect(store.get("withdrawal:#{key_fp}")).to include("open" => true, "http" => 401)
+    end
+
+    it "reads in Polish, with a link to the dashboard and nothing of the key" do
+      body =
+        I18n.t(
+          "system_messages.minos_withdrawal_failed.text_body_template",
+          base_url: Discourse.base_url,
+          http: "502",
+          kod: "wycofanie_nieudane",
+        )
+      expect(body).to include("HTTP 502", "wycofanie_nieudane", "#{Discourse.base_url}/admin")
+      expect(body).not_to include(key, key_fp)
+    end
+  end
+
   describe "the key field (R7)" do
     let(:other) { "wgb2b_klucz_inny_000000000000000000" }
 

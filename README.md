@@ -312,7 +312,9 @@ przekazano, nie ma czego wycofywać i wtyczka niczego nie wysyła). Wtyczka wysy
 także przy wyłączonej wtyczce i ponawia jak zgłoszenia, aż brama potwierdzi wycofanie
 (`"wycofano": true`). Wycofanie czeka, aż skończy się wysyłka zgłoszenia z tekstem, która
 właśnie trwa. Dopóki wycofanie czeka, pulpit administratora mówi o tym z ostatnim statusem
-i kodem bramy. Gdy brama odpowiada, że nie zna klucza (`401 brak_klucza`), nic tego wycofania
+i kodem bramy, a gdy brama odmawia w sposób, którego ponawianie nie naprawi, albo nie
+potwierdza wycofania przez godzinę, administratorzy dostają też wiadomość prywatną (i
+e-mail, zgodnie z ich ustawieniami powiadomień) — najwyżej raz na dobę. Gdy brama odpowiada, że nie zna klucza (`401 brak_klucza`), nic tego wycofania
 nie wyśle: wtyczka ponawia je co godzinę, a po **30 dniach od pierwszej** takiej odpowiedzi
 je porzuca — teksty zostają wtedy u recenzentów do końca ich okresu przechowywania i o ich
 wycofanie trzeba poprosić operatora usługi Minos.
