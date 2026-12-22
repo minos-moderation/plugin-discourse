@@ -39,6 +39,23 @@ module MinosModeration
       Decision.timeout_s(SiteSetting.minos_timeout_minutes)
     end
 
+    # The name of the consent setting (shared plugin rule R3).
+    CONSENT = "minos_report_consent"
+
+    # The consent as the settings' store holds it now, past the setting's cache in this
+    # process: a consent switched off in another process a moment ago is seen here (shared
+    # plugin rule R3: the consent is read when a report is sent). `SiteSetting.provider`
+    # is the database in production (`SiteSettings::DbProvider#find`, a fresh query) and
+    # the in-memory store in specs. A boolean is stored as "t" or "f"; a setting at its
+    # default (off) has no row. The name goes as a Symbol, as `SiteSetting` itself saves it
+    # (the in-memory store keys by it; the database's query takes it as text).
+    #
+    # @return [Boolean]
+    def self.consent_now?
+      row = ::SiteSetting.provider.find(CONSENT.to_sym)
+      !row.nil? && %w[t true].include?(row.value.to_s)
+    end
+
     # @return [Boolean] whether posts by moderators and administrators skip the gateway.
     def self.skip_staff?
       SiteSetting.minos_skip_staff
