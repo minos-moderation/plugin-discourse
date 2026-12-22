@@ -347,15 +347,19 @@ and S8b.
 ## Shared plugin rules after the pinned version
 
 client-php's `main` (fac42538: its PR #11 of 2026-11-05) adds `F10` and extends `F7`,
-`S1`, `S2`, `S3`, `A2e`, `A7` and `D1` after `v0.2.0`. The table above follows `v0.2.0`, the
-version CI checks out, and `spec/lib/compliance_table_spec.rb` fails on a row for a rule
-that version does not have; so a new rule's row waits here, in the table's format, and
-moves into the table when the checkout moves to a tag that carries the rule. The extended
-rows are in the table already, read against the new wording.
+`S1`, `S2`, `S3`, `A2e`, `A7` and `D1` after `v0.2.0`, and `v0.3.0` adds `F11` and `R1` to
+`R7`. The table above follows `v0.2.0`, the version CI checks out, and
+`spec/lib/compliance_table_spec.rb` fails on a row for a rule that version does not have;
+so a new rule's row waits here, in the table's format, and moves into the table when the
+checkout moves to a tag that carries the rule. The extended rows are in the table already,
+read against the new wording. `R1` to `R7` (reports of wrong verdicts and the consent) are
+not implemented: the plugin reports nothing, has no consent setting and sends nothing to the
+report routes. Their rows come with the move to that tag.
 
 | Id | In short (client-php's index on `main`) | Discourse: code and test, or deviation |
 |---|---|---|
 | `F10` | the receiver answers `2xx` only for a stored verdict; a platform page in its place must be a non-`2xx` | `WebhooksController#receive` answers `200` only after `Receiver.accept` returns: the verdict is written into the entry under `Store.lock` (`received`, or `support_due` for the signal after a person's decision) before `Jobs::MinosApplyVerdict` is enqueued; otherwise there is nothing to store (an id that is not the plugin's, no entry, a repeat, an earlier attempt with another text, a post a person decided without `wsparcie`). Nothing in the action rescues, so a failed write, lock or enqueue raises and is no `2xx`; `Store.set` raises when `PluginStore.set` reports a row it did not save (`false`, not an exception); a stored verdict whose job was lost is applied by the sweeper (`Decision.for_entry` → `:reapply`). While the forum is read-only, Discourse's `block_if_readonly_mode` answers `503` to the POST before the action runs. `spec/requests/webhooks_controller_spec.rb` "takes a signed verdict, answers 200 and leaves the work to a job", "drops a repeated delivery with 200, and applies the verdict once", "while the forum is read-only" ("refuses a delivery with 503, which the gateway retries, and stores nothing", "takes the same delivery once the forum can write again"); `spec/jobs/minos_sweeper_spec.rb` "applies again a verdict whose job was lost"; a store that does not save: `spec/lib/store_spec.rb` "raises when PluginStore did not save the entry" (a stand-in `PluginStore`), `spec/requests/webhooks_controller_spec.rb` "answers 500, not 2xx, when the verdict could not be saved" (`PluginStoreRow#save` answering `false`) |
+| `F11` | a `503` never invalidates the key: the key store's three are transient, the post stays pending, the same key is tried again after `ponow_za_s` | no new behaviour: `Scores.classify` reads every `503` as `:retry` with the body's `ponow_za_s` (the `Retry-After` header carries the same number and is not read), `Submission#retry_later` keeps the post queued, pauses every post and logs the status, the `kod` and the wait; only another status reaches `Submission#refused` (`Store.record_problem`, the dashboard), and nothing writes `minos_api_key`. F5a and F5c apply as for any `503`; `spec/lib/scores_spec.rb` "retries the key store's 503s after ponow_za_s, never as a refused key (F11)", `spec/jobs/minos_submit_spec.rb` "the key store's 503s (shared plugin rule F11)" |
 
 ## Tests
 

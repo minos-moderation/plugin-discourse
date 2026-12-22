@@ -199,7 +199,12 @@ razem z komunikatem o limicie — ale tylko przy włączonej wtyczce: zmiana dok
 wtyczka jest wyłączona, przerwy nie kończy (trwa wtedy do swojego końca, najwyżej dobę).
 Po przerwie wszystkie odłożone posty są wysyłane naraz. Gdy brama odmawia na dłużej, niż
 post może czekać na werdykt (`minos_timeout_minutes`) — np. po wyczerpaniu dobowego
-limitu klucza — post od razu przechodzi w tryb awarii, bez czekania i bez zapytania. Każda inna odmowa bramy (inny kod 4xx, przekierowanie) to błąd
+limitu klucza — post od razu przechodzi w tryb awarii, bez czekania i bez zapytania. Tak
+samo przejściowe są trzy odpowiedzi 503 magazynu kluczy bramy (`klucz_odtwarzany`,
+`magazyn_kluczy_nieuzgodniony`, `magazyn_niedostepny`): to nie znaczy, że klucz forum jest
+błędny. Klucz zostaje w ustawieniach, wtyczka czeka tyle, ile poda brama, i wysyła ponownie
+z tym samym kluczem, a w logach Discourse zapisuje kod i czas do ponowienia. Że odrzucony
+jest sam klucz, mówi tylko odpowiedź 401. Każda inna odmowa bramy (inny kod 4xx, przekierowanie) to błąd
 konfiguracji: post przechodzi w tryb awarii, a pulpit administratora pokazuje kod. Przy
 wyczerpanym limicie dobowym i przy przeciążeniu bramy pulpit administratora pokazuje, do
 której godziny (UTC) brama nie przyjmuje postów; komunikat znika o tej godzinie albo po

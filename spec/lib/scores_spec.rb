@@ -196,6 +196,20 @@ RSpec.describe "MinosModeration::Scores" do
       expect([outcome.kind, outcome.retry_in]).to eq([:retry, nil])
     end
 
+    # The contract's waits are the gateway's defaults: the plugin reads `ponow_za_s`.
+    it "retries the key store's 503s after ponow_za_s, never as a refused key (F11)" do
+      {
+        "klucz_odtwarzany" => 300,
+        "magazyn_kluczy_nieuzgodniony" => 300,
+        "magazyn_niedostepny" => 30,
+      }.each do |code, wait|
+        outcome = scores.classify(503, error(code, "ponow_za_s" => wait))
+        expect([outcome.kind, outcome.code, outcome.retry_in]).to eq([:retry, code, wait])
+        expect(scores.backoff(1, outcome.retry_in)).to eq(wait)
+        expect(scores.limit_state(outcome)).to be_nil
+      end
+    end
+
     it "retries a timeout and a server error, whose cause is not the request" do
       [408, 500, 502, 504].each do |status|
         expect(scores.classify(status, "<html>").kind).to eq(:retry), status.to_s
