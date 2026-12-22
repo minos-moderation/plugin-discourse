@@ -390,6 +390,30 @@ RSpec.describe Jobs::MinosReports do
       expect(store.relayed).to have_key(key_fp)
     end
 
+    it "is sent again when a text report it overtook gets its answer after it (STALE_S passed)" do
+      SiteSetting.minos_report_consent = true
+      queue_report(with_text: true)
+      withdrawal = "withdrawal:#{key_fp}"
+      stub_request(:post, report_url).to_return do
+        # Meanwhile, the request taken as over, the consent went off elsewhere and a
+        # withdrawal was sent and confirmed: the record of the text is gone.
+        consent_elsewhere(false)
+        store.withdraw(key_fp, now)
+        store.update(withdrawal) { |row| row.merge("open" => false, "closed_at" => now) }
+        store.forget_relayed(key_fp, Time.now.to_i + 1000)
+        counted("przekazane")
+      end
+
+      MinosModeration::ReportSender.send(:send_reports, now)
+      expect(store.relayed).to have_key(key_fp)
+
+      stub_request(:post, withdrawal_url).to_return(status: 200, body: { "wycofano" => true }.to_json)
+      run(now + 300)
+      expect(a_request(:post, withdrawal_url)).to have_been_made.once
+      expect(store.get(withdrawal)).to include("open" => false)
+      expect(store.relayed).to be_empty
+    end
+
     it "is queued by the next run when the consent went off in the database without the event" do
       SiteSetting.minos_report_consent = true
       store.mark_relayed(key_fp, now - 60)

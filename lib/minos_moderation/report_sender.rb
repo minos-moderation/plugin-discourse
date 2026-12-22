@@ -265,6 +265,13 @@ module MinosModeration
           return :refused
         end
       outcome = request(endpoint, api_key, body, :classify_report)
+      # R6: a text counts as relayed until its request is over. A request may outlive
+      # `ReportStore::STALE_S` (Net::HTTP's timeouts count per phase and per read, not for
+      # the whole request), so a withdrawal may have been sent and confirmed meanwhile;
+      # recorded again at the answer, the text outlives that confirmation
+      # (`forget_relayed` keeps a text that left after the withdrawal started), and the
+      # next run's consent watch queues the withdrawal again.
+      ReportStore.lock { ReportStore.mark_relayed(key_fp, [Time.now.to_i, now].max) } unless text.empty?
       case outcome.kind
       when :counted
         report_counted(key, outcome, now)

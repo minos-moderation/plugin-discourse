@@ -44,7 +44,10 @@ module MinosModeration
 
     # Seconds after which a request that never came back is taken as over: a report or a
     # withdrawal left `started_at` by a process that died is sent again, and a withdrawal
-    # no longer waits for it. Every request's phases are `GatewayClient::TIMEOUT_S`.
+    # no longer waits for it. Each phase of a request (connect, write, every read) is
+    # `GatewayClient::TIMEOUT_S`, so a request whose answer trickles in may outlive this
+    # window: a text report records its key again when its answer comes
+    # (`ReportSender.send_report`), so a withdrawal that overtook it is queued again.
     STALE_S = 120
 
     # Seconds the plugin keeps its own report data (A8), and a withdrawal no key can send.

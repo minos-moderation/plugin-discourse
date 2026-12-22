@@ -341,6 +341,10 @@ The shared rules R1-R7 of client-php `v0.3.0`, against its contract's
   key with a relayed text and no open withdrawal. A withdrawal waits while a report
   carrying a text is on its way (checked again inside its claim), is closed only by `200`
   with `"wycofano": true`, and clears the key's mark only if no text left after it started.
+  A text report records its key again when its answer comes: a request may outlive
+  `STALE_S` (Net::HTTP's timeouts count per phase and per read), and a withdrawal that
+  overtook it is then queued again by the next run (R6: "sent again after it if that
+  report got an answer after the withdrawal").
   `401 brak_klucza` is retried hourly and dropped 30 days after the FIRST such refusal.
 - **The key** (R7): `ApiKeyValidator`, the setting's validator, refuses another key or an
   empty one while the current key has a relayed text with no confirmed withdrawal; a key
