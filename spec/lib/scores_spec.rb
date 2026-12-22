@@ -153,6 +153,13 @@ RSpec.describe "MinosModeration::Scores" do
       )
     end
 
+    it "appends another route under the same rules, for the reports" do
+      expect(scores.endpoint("https://gw.example.test/base/", path: "/api/v1/b2b/zgloszenia").to_s).to eq(
+        "https://gw.example.test/base/api/v1/b2b/zgloszenia",
+      )
+      expect(scores.endpoint("http://gateway.wergiliusz.app", path: "/api/v1/b2b/zgloszenia")).to be_nil
+    end
+
     it "allows plain http only to this machine, for the mock gateway" do
       expect(scores.endpoint("http://localhost:8100").to_s).to eq(
         "http://localhost:8100/api/v1/b2b/oceny",
