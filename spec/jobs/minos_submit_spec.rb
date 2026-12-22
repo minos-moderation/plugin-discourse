@@ -350,6 +350,68 @@ RSpec.describe Jobs::MinosSubmit do
     end
   end
 
+  describe "the key store's 503s (shared plugin rule F11)" do
+    before { freeze_time }
+
+    def refuse_then_accept(code, wait)
+      refusal = { "kod" => code, "komunikat" => "x", "ponow_za_s" => wait }
+      stub_request(:post, endpoint).with(headers: { "X-Gateway-Key" => key }).to_return(
+        { status: 503, headers: { "Retry-After" => wait.to_s }, body: { "blad" => refusal }.to_json },
+        { status: 202, body: "{}" },
+      )
+    end
+
+    {
+      "klucz_odtwarzany" => 300,
+      "magazyn_kluczy_nieuzgodniony" => 300,
+      "magazyn_niedostepny" => 30,
+    }.each do |code, wait|
+      it "waits after #{code} and sends again with the same key" do
+        stub = refuse_then_accept(code, wait)
+        logger = nil
+        expect_enqueued_with(
+          job: :minos_submit,
+          args: { reviewable_id: reviewable.id },
+          at: wait.seconds.from_now,
+        ) { logger = track_log_messages { run_job } }
+
+        expect(entry).to include("status" => "queued", "retry_at" => Time.now.to_i + wait)
+        expect(reviewable.reload).to be_pending
+        expect(SiteSetting.minos_api_key).to eq(key)
+        # Nothing tells the administrator that the key is refused; the log says why it waits.
+        expect(MinosModeration::Store.problem).to be_nil
+        expect(MinosModeration::Store.limit).to be_nil
+        expect(MinosModeration::MinosGatewayProblem.new.call).to be_nil
+        logged = logger.warnings.join("\n")
+        expect(logged).to include("will retry in #{wait} s").and include("503").and include(code)
+        expect(logged).not_to include(key)
+
+        run_job
+        expect(stub).to have_been_requested.once
+
+        freeze_time((wait + 1).seconds.from_now)
+        run_job
+        expect(stub).to have_been_requested.twice
+        expect(entry).to include("status" => "submitted", "attempts" => 2)
+        expect(MinosModeration::Store.pause).to be_nil
+      end
+    end
+
+    it "applies the failure mode at once when the wait ends after the time-out (F5c)" do
+      MinosModeration::Store.set(
+        reviewable.id,
+        entry.merge("queued_at" => now - MinosModeration::Settings.timeout_s + 60),
+      )
+      refuse_then_accept("klucz_odtwarzany", 300)
+      expect_not_enqueued_with(job: :minos_submit) { run_job }
+
+      expect(entry).to include("status" => "done", "outcome" => "leave", "reason" => "limit")
+      expect(reviewable.reload).to be_pending
+      expect(SiteSetting.minos_api_key).to eq(key)
+      expect(MinosModeration::Store.problem).to be_nil
+    end
+  end
+
   it "retries an unavailable queue after a backoff" do
     answer(503, { "kod" => "kolejka_niedostepna", "komunikat" => "x" })
     freeze_time
