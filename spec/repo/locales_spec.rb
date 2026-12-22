@@ -93,6 +93,23 @@ RSpec.describe "The plugin's locale files" do
     end
   end
 
+  it "has a text for every notice about reports and the consent (shared plugin rules R3, R6, R7)" do
+    texts = tree("server", "pl_PL")
+    problems = texts.dig("minos_moderation", "consent_problems")
+    %w[withdrawal_waiting withdrawal_other_key withdrawal_unknown_key report_refused text_lost].each do |key|
+      expect(problems[key]).to be_a(String), key
+    end
+    expect(texts.dig("minos_moderation", "errors", "key_relayed")).to be_a(String)
+    expect(texts.dig("dashboard", "problem", "minos_consent_problem")).to include("%{szczegoly}")
+  end
+
+  it "says plainly what a report sends, and that the consent is off by default (R3)" do
+    consent = tree("server", "pl_PL").dig("site_settings", "minos_report_consent")
+    ["tekst posta", "3000 znaków", "dane osobowe", "Domyślnie wyłączona", "wycofanie"].each do |words|
+      expect(consent).to include(words)
+    end
+  end
+
   it "keeps to the rules of Discourse's i18n lint for the en files" do
     %w[server client].each do |kind|
       leaves(tree(kind, "en")).each do |key, value|

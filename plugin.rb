@@ -14,6 +14,10 @@ end
 
 require_relative "lib/minos_moderation/engine"
 
+# Site setting validators must be loaded before the settings are: Discourse resolves
+# `minos_api_key`'s validator by name when it reads `config/settings.yml`.
+require_relative "lib/minos_moderation/api_key_validator"
+
 after_initialize do
   NewPostManager.add_handler(MinosModeration::NewPostHandler::PRIORITY) do |manager|
     MinosModeration::NewPostHandler.call(manager)
@@ -27,8 +31,33 @@ after_initialize do
     end
   end
 
+  # The consent taken back (shared plugin rule R6): heard while the plugin is disabled too,
+  # so not through `on`, whose block runs only while it is enabled.
+  DiscourseEvent.on(:site_setting_changed) do |name, old_value, new_value|
+    MinosModeration::Consent.setting_changed(name, old_value, new_value)
+  end
+
+  # A moderator's decision against a verdict (shared plugin rule R1), while enabled (F3).
+  on(:reviewable_transitioned_to) do |status, reviewable, acting_user: nil, **|
+    MinosModeration::ModeratorDecision.transitioned(status, reviewable, acting_user)
+  end
+  on(:post_destroyed) do |post, _opts, user|
+    MinosModeration::ModeratorDecision.post_destroyed(post, user)
+  end
+  on(:post_recovered) do |post, _opts, user|
+    MinosModeration::ModeratorDecision.post_recovered(post, user)
+  end
+  # Discourse names no event for a post shown again ("unhide", a disagreed flag); the
+  # model callback sees it, with the person in `Post#acting_user`.
+  add_model_callback(:post, :after_save) do
+    if saved_change_to_hidden?(from: true, to: false)
+      MinosModeration::ModeratorDecision.post_unhidden(self)
+    end
+  end
+
   if respond_to?(:register_problem_check)
     register_problem_check(MinosModeration::MinosGatewayProblem)
+    register_problem_check(MinosModeration::MinosConsentProblem)
   end
 
   # Admin → Reports: the time from submission to verdict and the verdict counts.

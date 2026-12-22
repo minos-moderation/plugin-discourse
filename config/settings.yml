@@ -8,9 +8,12 @@ plugins:
     client: false
   minos_gateway_url:
     default: "https://gateway.wergiliusz.app"
+  # Another key is refused while texts relayed under this one are not withdrawn (shared
+  # plugin rule R7); `plugin.rb` requires the validator before the settings load.
   minos_api_key:
     default: ""
     secret: true
+    validator: "MinosModeration::ApiKeyValidator"
   minos_webhook_secret:
     default: ""
     secret: true
@@ -57,3 +60,7 @@ plugins:
   minos_max_trust_level:
     default: 4
     enum: "TrustLevelSetting"
+  # The forum's consent to hand a post's text to human review with a report of a wrong
+  # verdict (shared plugin rule R3): off by default, and an upgrade never switches it on.
+  minos_report_consent:
+    default: false

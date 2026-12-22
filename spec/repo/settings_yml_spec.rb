@@ -63,4 +63,20 @@ RSpec.describe "The plugin's site settings" do
       expect(timeout["max"]).to be >= timeout["default"]
     end
   end
+
+  describe "the reports of wrong verdicts (shared plugin rules R3, R7)" do
+    it "keeps the consent to hand a text over off by default, a plain boolean" do
+      consent = settings.fetch("minos_report_consent")
+      expect(consent["default"]).to be(false)
+      expect(consent.keys).to contain_exactly("default")
+    end
+
+    it "guards the key with the validator plugin.rb loads before the settings" do
+      expect(settings.fetch("minos_api_key")["validator"]).to eq("MinosModeration::ApiKeyValidator")
+      plugin = File.read(File.expand_path("../../plugin.rb", __dir__), encoding: "UTF-8")
+      required = plugin.index('require_relative "lib/minos_moderation/api_key_validator"')
+      expect(required).not_to be_nil
+      expect(required).to be < plugin.index("after_initialize do")
+    end
+  end
 end
