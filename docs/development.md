@@ -327,7 +327,10 @@ The shared rules R1-R7 of client-php `v0.3.0`, against its contract's
   only while it exists (`ReportStore.update`). Before each report the consent is read
   from the settings' store (`SiteSetting.provider.find`, past this process's cache), the
   text kept only with it on and its digest intact, and the key recorded as having relayed
-  a text (`relayed:<sha256 of the key>`) before the request leaves.
+  a text (`relayed:<sha256 of the key>`) before the request leaves. The key is read from
+  the settings' store once per request, after its claim (`Settings.api_key_now`), and that
+  one value goes into the header and into the record; a key other than the one the run
+  started with releases the claim and stops the run, for reports and withdrawals alike.
 - **Withdrawal** (`Consent`, R6): `DiscourseEvent.on(:site_setting_changed)` (not the
   plugin's `on`, which runs only while enabled) queues `wszystkie: true` under the current
   key and every key that relayed a text, and deletes every waiting text. The job's watch

@@ -42,6 +42,17 @@ module MinosModeration
     # The name of the consent setting (shared plugin rule R3).
     CONSENT = "minos_report_consent"
 
+    # The key as the settings' store holds it now, past this process's cache: the report
+    # sender reads it once per request, after the claim, and uses that one value for the
+    # header and for the record of a relayed text (shared plugin rule R7). A key at its
+    # default (none) has no row.
+    #
+    # @return [String] the key, or "".
+    def self.api_key_now
+      row = ::SiteSetting.provider.find(:minos_api_key)
+      row.nil? ? "" : row.value.to_s.strip
+    end
+
     # The consent as the settings' store holds it now, past the setting's cache in this
     # process: a consent switched off in another process a moment ago is seen here (shared
     # plugin rule R3: the consent is read when a report is sent). `SiteSetting.provider`

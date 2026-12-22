@@ -11,7 +11,11 @@ module MinosModeration
   # Every request is claimed first: under `ReportStore.lock` the row is read again and
   # marked as on its way (`started_at`), so two runs that overlap never send it twice, and a
   # run that died leaves it to be sent again after `ReportStore::STALE_S`. A row found gone
-  # when an answer comes back is never written again.
+  # when an answer comes back is never written again. The key is read from the settings'
+  # store once per request, after its claim, and that one value goes into the header and
+  # into the record of a relayed text; a key other than the one the run started with
+  # releases the claim and stops the run (R7: a text is never recorded under one key and
+  # sent under another).
   #
   # A report (R3, R4): marked as on its way with its text first, so a withdrawal queued from
   # then on waits for it; only then is the consent read, from the database; the text goes
@@ -30,6 +34,9 @@ module MinosModeration
   module ReportSender
     # Requests of each kind one run sends at most.
     BATCH = 20
+
+    # What ends a run's sending of a kind: an answer that asks to wait, a key replaced.
+    STOPS = %i[retry stop].freeze
 
     # @param now [Integer] the clock, in seconds.
     # @return [void]
@@ -119,7 +126,7 @@ module MinosModeration
     #
     # @return [void]
     def self.send_withdrawals(now)
-      key_fp = Reports.fingerprint(Settings.api_key)
+      key_fp = Reports.fingerprint(Settings.api_key_now)
       endpoint = Scores.endpoint(Settings.gateway_url, path: Reports::WITHDRAWAL_PATH)
       return if key_fp.empty? || endpoint.nil? || ReportStore.text_in_flight?(now)
 
@@ -138,7 +145,7 @@ module MinosModeration
         next unless claimed
 
         sent += 1
-        break if send_withdrawal(key, claimed, endpoint, now) == :retry
+        break if STOPS.include?(send_withdrawal(key, claimed, endpoint, key_fp, now))
       end
     end
 
@@ -146,7 +153,7 @@ module MinosModeration
     #
     # @return [void]
     def self.send_reports(now)
-      key_fp = Reports.fingerprint(Settings.api_key)
+      key_fp = Reports.fingerprint(Settings.api_key_now)
       endpoint = Scores.endpoint(Settings.gateway_url, path: Reports::REPORT_PATH)
       return if key_fp.empty? || endpoint.nil?
 
@@ -158,7 +165,40 @@ module MinosModeration
         next unless claimed
 
         sent += 1
-        break if send_report(key, claimed, endpoint, key_fp, now) == :retry
+        break if STOPS.include?(send_report(key, claimed, endpoint, key_fp, now))
+      end
+    end
+
+    # The key for one request, read after its claim: the one value its header and the
+    # record of its text use (R7). A key other than the run's means the administrator
+    # replaced it meanwhile: the claim is released and the run stops; the next run starts
+    # with the new key.
+    #
+    # @param key [String] the claimed row's key.
+    # @param claimed [Hash] the claimed row.
+    # @param run_fp [String] the fingerprint of the key the run started with.
+    # @return [String, nil] the key, or nil when it changed.
+    def self.request_key(key, claimed, run_fp)
+      api_key = Settings.api_key_now
+      return api_key if Reports.fingerprint(api_key) == run_fp
+
+      release(key, claimed)
+      log("the API key changed during the run: #{key.split(":").first} sending stopped until the next run")
+      nil
+    end
+
+    # Gives a claimed row back untouched: not on its way, the attempt not counted.
+    #
+    # @return [void]
+    def self.release(key, claimed)
+      ReportStore.update(key) do |row|
+        next nil unless row["started_at"].to_i == claimed["started_at"].to_i
+
+        row.merge(
+          "started_at" => 0,
+          "text_out" => false,
+          "attempts" => [row["attempts"].to_i - 1, 0].max,
+        )
       end
     end
 
@@ -188,8 +228,11 @@ module MinosModeration
 
     # One report: the consent read now, the request, and what its answer means.
     #
-    # @return [Symbol] `:done`, `:retry` or `:refused`.
+    # @return [Symbol] `:done`, `:retry`, `:refused` or `:stop` (the key changed).
     def self.send_report(key, claimed, endpoint, key_fp, now)
+      api_key = request_key(key, claimed, key_fp)
+      return :stop unless api_key
+
       consent = Settings.consent_now?
       ready =
         ReportStore.update(key) do |row|
@@ -214,7 +257,7 @@ module MinosModeration
           log("report #{key} is malformed and was dropped")
           return :refused
         end
-      outcome = request(endpoint, body, :classify_report)
+      outcome = request(endpoint, api_key, body, :classify_report)
       case outcome.kind
       when :counted
         report_counted(key, outcome, now)
@@ -245,9 +288,12 @@ module MinosModeration
 
     # One withdrawal, and what its answer means.
     #
-    # @return [Symbol] `:done`, `:retry` or `:refused`.
-    def self.send_withdrawal(key, claimed, endpoint, now)
-      outcome = request(endpoint, Reports.withdrawal_body, :classify_withdrawal)
+    # @return [Symbol] `:done`, `:retry`, `:refused` or `:stop` (the key changed).
+    def self.send_withdrawal(key, claimed, endpoint, key_fp, now)
+      api_key = request_key(key, claimed, key_fp)
+      return :stop unless api_key
+
+      outcome = request(endpoint, api_key, Reports.withdrawal_body, :classify_withdrawal)
       started = claimed["started_at"].to_i
       ReportStore.update(key) do |row|
         if row["created_at"] != claimed["created_at"]
@@ -297,8 +343,8 @@ module MinosModeration
     end
 
     # @return [Reports::Outcome] the gateway's answer, read.
-    def self.request(endpoint, body, classify)
-      response = GatewayClient.new(http_class: http_class).post(endpoint, Settings.api_key, body)
+    def self.request(endpoint, api_key, body, classify)
+      response = GatewayClient.new(http_class: http_class).post(endpoint, api_key, body)
       Reports.public_send(classify, response.status, response.body)
     rescue GatewayClient::TransportError => e
       Reports.classify_transport(e.kind)
@@ -335,6 +381,8 @@ module MinosModeration
 
     private_class_method :retain_withdrawal,
                          :claim,
+                         :request_key,
+                         :release,
                          :send_report,
                          :report_counted,
                          :send_withdrawal,

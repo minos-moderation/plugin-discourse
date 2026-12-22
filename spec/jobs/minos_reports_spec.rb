@@ -267,6 +267,56 @@ RSpec.describe Jobs::MinosReports do
     end
   end
 
+  describe "a key replaced during a run (R7)" do
+    let(:other) { "wgb2b_klucz_inny_000000000000000000" }
+
+    it "stops the run after the claim, and sends the text later under the new key it records" do
+      SiteSetting.minos_report_consent = true
+      queue_report(41)
+      waiting = queue_report(42, with_text: true)
+      headers = []
+      bodies = []
+      stub_request(:post, report_url).to_return do |request|
+        headers << request.headers["X-Gateway-Key"]
+        bodies << JSON.parse(request.body)
+        # Nothing was relayed under the key yet, so the administrator may replace it.
+        SiteSetting.minos_api_key = other if headers.size == 1
+        counted("przekazane")
+      end
+
+      MinosModeration::ReportSender.send(:send_reports, now)
+
+      expect(headers).to eq([key])
+      expect(bodies.first).not_to include("tekst")
+      row = store.get(waiting)
+      expect(row).to include("started_at" => 0, "text_out" => false, "attempts" => 0)
+      expect(store.relayed).to be_empty
+
+      MinosModeration::ReportSender.send(:send_reports, now)
+
+      expect(headers).to eq([key, other])
+      expect(bodies.last["tekst"]).to eq(text)
+      expect(store.relayed.keys).to eq([MinosModeration::Reports.fingerprint(other)])
+    end
+
+    it "gives a claimed withdrawal back when the key changed after its claim" do
+      store.mark_relayed(key_fp, now - 60)
+      store.withdraw(key_fp, now)
+      MinosModeration::Settings.stubs(:api_key_now).returns(key).then.returns(other)
+      stub_request(:post, withdrawal_url).to_return(status: 200, body: { "wycofano" => true }.to_json)
+
+      MinosModeration::ReportSender.send(:send_withdrawals, now)
+
+      expect(a_request(:post, withdrawal_url)).not_to have_been_made
+      expect(store.get("withdrawal:#{key_fp}")).to include(
+        "open" => true,
+        "started_at" => 0,
+        "attempts" => 0,
+      )
+      expect(store.relayed).to have_key(key_fp)
+    end
+  end
+
   describe "a withdrawal of consent (R6)" do
     it "is queued under the key when the consent is switched off, with every text dropped" do
       SiteSetting.minos_report_consent = true
