@@ -8,14 +8,15 @@ plugin. The gateway's contract, from the client's side, is `docs/contract.md` in
 
 | Path | What |
 |---|---|
-| `plugin.rb` | Metadata, `enabled_site_setting :minos_enabled`, the `NewPostManager` handler, the problem check, the report |
-| `config/settings.yml` | The thirteen settings, all under `plugins:` |
+| `plugin.rb` | Metadata, `enabled_site_setting :minos_enabled`, the key's validator (required before the settings load), the `NewPostManager` handler, the hooks of a moderator's decision and of the consent, the problem checks, the report |
+| `config/settings.yml` | The fourteen settings, all under `plugins:` |
 | `config/locales/` | Server and client strings, Polish, for `pl_PL` and `en` (see "Locales") |
 | `config/routes.rb` | `POST /minos/webhook`, through `MinosModeration::Engine` mounted at `/minos` |
 | `app/controllers/minos_moderation/webhooks_controller.rb` | The receiver: raw body, signature, parse, hand over, 200 |
 | `app/jobs/regular/minos_submit.rb` | Sends one held post (`Submission`) |
 | `app/jobs/regular/minos_apply_verdict.rb` | Applies one received verdict (`VerdictApplier`) |
 | `app/jobs/scheduled/minos_sweeper.rb` | Every 5 minutes: timeouts, lost retries, lost verdict jobs, old entries (`Sweep`) |
+| `app/jobs/scheduled/minos_reports.rb` | Every 5 minutes, on every site: reports of wrong verdicts and withdrawals of consent (`ReportSender`) |
 | `lib/minos_moderation/` | The plugin's classes; `lib/minos_moderation/CLAUDE.md` says which are standalone |
 | `spec/lib/`, `spec/repo/` | The standalone tier (plain rspec) |
 | `spec/requests/`, `spec/jobs/`, `spec/integration/` | The Discourse tier (plugin harness) |
@@ -26,11 +27,16 @@ plugin. The gateway's contract, from the client's side, is `docs/contract.md` in
 | `.github/workflows/release.yml` | On a `v*` tag: checks `plugin.rb`'s version against the tag (`.github/scripts/check-release-version.sh`) and creates the GitHub Release |
 
 The standalone files (`signature.rb`, `webhook_payload.rb`, `scores.rb`, `text.rb`,
-`decision.rb`, `gateway_client.rb`, `metrics.rb`) use plain Ruby and its standard library,
+`decision.rb`, `gateway_client.rb`, `metrics.rb`, `reports.rb`) use plain Ruby and its
+standard library,
 so every rule that decides what is sent and what happens to a post is proven without
 Discourse. Every Discourse touch point sits in a thin class (`settings.rb`, `store.rb`,
 `new_post_handler.rb`, `submission.rb`, `receiver.rb`, `verdict_applier.rb`, `sweep.rb`,
-`minos_gateway_problem.rb`, `verdict_report.rb`).
+`minos_gateway_problem.rb`, `verdict_report.rb`, and for the reports of wrong verdicts
+`report_store.rb`, `moderator_decision.rb`, `report_sender.rb`, `consent.rb`,
+`api_key_validator.rb`, `minos_consent_problem.rb`). `verdict_report.rb` is the
+administrator's Admin → Reports table (time to verdict, verdict counts), unrelated to the
+reports of wrong verdicts.
 
 ## The administrator's report
 
@@ -291,6 +297,73 @@ signal never keeps it (`Receiver.accept`). Every read-modify-write of an entry r
 `DistributedMutex` per reviewable, so the job, the webhook and the sweeper never apply
 two outcomes to one post.
 
+## Reports of wrong verdicts and the consent (R1-R7)
+
+The shared rules R1-R7 of client-php `v0.3.0`, against its contract's
+`POST /api/v1/b2b/zgloszenia` and `…/zgloszenia/wycofanie`.
+
+- **Hearing a decision** (`ModeratorDecision`, hooks in `plugin.rb`, only while enabled):
+  `:reviewable_transitioned_to` of a `ReviewableQueuedPost` (`approved` → `bezpieczne`,
+  `rejected` → `zablokowane`, the person from the event's `acting_user:`) and of a
+  `ReviewableFlaggedPost` agreed while the post is hidden or deleted; `:post_destroyed`,
+  `:post_recovered`; `hidden` turned off in `Post`'s `after_save` (`add_model_callback`),
+  the person from `Post#acting_user`. Only a human (`User#human?`) who is staff or a
+  category moderator, never the post's author. A published post is mapped to its review
+  item by `ReviewableQueuedPost.target_id`.
+- **Queueing** (`ReportStore`, `PluginStore` rows, no migration): `record_decision` writes
+  the report row and then the decision's label under one `DistributedMutex`; the same
+  label again is no report (R5: an event heard twice, a flag agreed with a deletion). The
+  work runs in a savepoint of the moderator's transaction and never breaks it (F6).
+  `Reports.report_for` (standalone) decides what is a report: `bezpieczne` on a blocked
+  post, `zablokowane` on a safe or masked one, nothing for `nieocenione`; a hide of a post
+  assessed on its head only (`truncated`, S4a) is none. The text is kept only with the
+  consent on, and only while it is the assessed text (the digest the verdict was for, and
+  for a published post `post.raw` reading as the queued text).
+- **Sending** (`ReportSender`, `Jobs::MinosReports`, every 5 minutes; a scheduled job runs
+  for every database of a multisite install): retention (A8), the consent's watch, the
+  withdrawals (whatever the switch), then the reports (only while enabled). Every request
+  is claimed under the lock first (`started_at`; a row whose request is out is skipped by
+  an overlapping run, and taken as over after `STALE_S`); a row is re-read and written
+  only while it exists (`ReportStore.update`). Before each report the consent is read
+  from the settings' store (`SiteSetting.provider.find`, past this process's cache), the
+  text kept only with it on and its digest intact, and the key recorded as having relayed
+  a text (`relayed:<sha256 of the key>`) before the request leaves.
+- **Withdrawal** (`Consent`, R6): `DiscourseEvent.on(:site_setting_changed)` (not the
+  plugin's `on`, which runs only while enabled) queues `wszystkie: true` under the current
+  key and every key that relayed a text, and deletes every waiting text. The job's watch
+  also queues it when the consent went off without the event (`consent_seen`), and for any
+  key with a relayed text and no open withdrawal. A withdrawal waits while a report
+  carrying a text is on its way (checked again inside its claim), is closed only by `200`
+  with `"wycofano": true`, and clears the key's mark only if no text left after it started.
+  `401 brak_klucza` is retried hourly and dropped 30 days after the FIRST such refusal.
+- **The key** (R7): `ApiKeyValidator`, the setting's validator, refuses another key or an
+  empty one while the current key has a relayed text with no confirmed withdrawal; a key
+  that relayed nothing (revoked or not) is never locked, nor one the gateway called
+  unknown with no text after that answer. A queue that cannot be read refuses the change.
+- **The dashboard**: `MinosConsentProblem` (whatever the switch) names an open withdrawal
+  with its last status and code, one waiting for another key, one for an unknown key, the
+  last report refused as a wrong request, and a consented text the review refused.
+
+What differs from the rules, and why:
+
+- **No uninstall hook** (R7): Discourse runs no plugin code when a plugin is removed
+  (`app.yml` and a rebuild). The README's procedure (consent off, wait for the dashboard,
+  then revoke or remove) and the key's validator replace the bounded wait; a forum that
+  skips them leaves the texts with the review until its retention ends.
+- **No withdrawal by `id`** (R6): there is no per-post action; the consent is taken back
+  as a whole (as in the phpBB plugin).
+- **Switching the plugin off does not withdraw**: the consent setting does. The job runs
+  while the plugin is off, so a withdrawal still goes (F3).
+- **A post published masked** is reported without its text: the plugin never keeps the
+  original, and the published text is not the one assessed.
+- **A deletion's reason is unknown** to the plugin: any deletion by a moderator who is not
+  the author is a hiding decision (a user's deletion with all posts included).
+- **"Revise" (`revise_and_reject_post`)** counts as `zablokowane`, as any rejection.
+- **A Discourse without `acting_user`** on `:reviewable_transitioned_to` reports nothing
+  from the review queue.
+- **Rows after the pin**: R1-R7's compliance rows wait in "Shared plugin rules after the
+  pinned version" until CI's client-php checkout moves to `v0.3.0` (a workflow change).
+
 ## Shared plugin rules: compliance
 
 The rules every Minos plugin shares are `docs/plugin-behaviour.md` in
@@ -352,14 +425,22 @@ client-php's `main` (fac42538: its PR #11 of 2026-11-05) adds `F10` and extends 
 `spec/lib/compliance_table_spec.rb` fails on a row for a rule that version does not have;
 so a new rule's row waits here, in the table's format, and moves into the table when the
 checkout moves to a tag that carries the rule. The extended rows are in the table already,
-read against the new wording. `R1` to `R7` (reports of wrong verdicts and the consent) are
-not implemented: the plugin reports nothing, has no consent setting and sends nothing to the
-report routes. Their rows come with the move to that tag.
+read against the new wording. `R1` to `R7` (reports of wrong verdicts and the consent, see
+"Reports of wrong verdicts and the consent") are implemented; their rows wait here.
+`F3`'s extension (a withdrawal of consent is sent while the plugin is off) is met by
+`Jobs::MinosReports`; its row above still reads `v0.2.0`'s wording.
 
 | Id | In short (client-php's index on `main`) | Discourse: code and test, or deviation |
 |---|---|---|
 | `F10` | the receiver answers `2xx` only for a stored verdict; a platform page in its place must be a non-`2xx` | `WebhooksController#receive` answers `200` only after `Receiver.accept` returns: the verdict is written into the entry under `Store.lock` (`received`, or `support_due` for the signal after a person's decision) before `Jobs::MinosApplyVerdict` is enqueued; otherwise there is nothing to store (an id that is not the plugin's, no entry, a repeat, an earlier attempt with another text, a post a person decided without `wsparcie`). Nothing in the action rescues, so a failed write, lock or enqueue raises and is no `2xx`; `Store.set` raises when `PluginStore.set` reports a row it did not save (`false`, not an exception); a stored verdict whose job was lost is applied by the sweeper (`Decision.for_entry` → `:reapply`). While the forum is read-only, Discourse's `block_if_readonly_mode` answers `503` to the POST before the action runs. `spec/requests/webhooks_controller_spec.rb` "takes a signed verdict, answers 200 and leaves the work to a job", "drops a repeated delivery with 200, and applies the verdict once", "while the forum is read-only" ("refuses a delivery with 503, which the gateway retries, and stores nothing", "takes the same delivery once the forum can write again"); `spec/jobs/minos_sweeper_spec.rb` "applies again a verdict whose job was lost"; a store that does not save: `spec/lib/store_spec.rb` "raises when PluginStore did not save the entry" (a stand-in `PluginStore`), `spec/requests/webhooks_controller_spec.rb` "answers 500, not 2xx, when the verdict could not be saved" (`PluginStoreRow#save` answering `false`) |
 | `F11` | a `503` never invalidates the key: the key store's three are transient, the post stays pending, the same key is tried again after `ponow_za_s` | no new behaviour: `Scores.classify` reads every `503` as `:retry` with the body's `ponow_za_s` (the `Retry-After` header carries the same number and is not read), `Submission#retry_later` keeps the post queued, pauses every post and logs the status, the `kod` and the wait; only another status reaches `Submission#refused` (`Store.record_problem`, the dashboard), and nothing writes `minos_api_key`. F5a and F5c apply as for any `503`; `spec/lib/scores_spec.rb` "retries the key store's 503s after ponow_za_s, never as a refused key (F11)", `spec/jobs/minos_submit_spec.rb` "the key store's 503s (shared plugin rule F11)" |
+| `R1` | a moderator's decision against a verdict is reported; nothing else is | `ModeratorDecision` (hooks in `plugin.rb`), `Reports.report_for`; a person who moderates the post, not its author, never the plugin's own actions; `spec/integration/moderator_decision_spec.rb` "restoring a post the gateway blocked", "hiding a post the gateway let through" (queue reject, delete, flag agreed with hide or delete, none for the author, a kept flag, a post assessed on its head, the plugin's own publication, a post without a verdict, while disabled), `spec/lib/reports_spec.rb` "what a moderator's decision reports" |
+| `R2` | what a report carries: the item id, `wersja`, the two labels, the profile | `Reports.report_for`/`report_body` (the first sorted `kategoria`, `null`s), the profile stored with the entry at submission (`Submission`); `spec/lib/reports_spec.rb` "reports restoring a blocked post with the gateway's labels and the item id it used", "the report's body", `spec/integration/moderator_decision_spec.rb` "queues one report with the item id, wersja, both labels and the profile", `spec/lib/report_mock_gateway_spec.rb` (the mock takes the body) |
+| `R3` | the text leaves only behind a consent setting that is off by default | `minos_report_consent` (default `false`, the description says what is sent and where), `ModeratorDecision.assessed_text` (digest, A1), `ReportSender.send_report` reads `Settings.consent_now?` (the settings' store) before EACH request, `Reports.text_allowed?`; `spec/integration/moderator_decision_spec.rb` "the text, only behind the consent", `spec/jobs/minos_reports_spec.rb` "does not go when the consent was switched off elsewhere after the decision", "is read again before EACH request", `spec/repo/settings_yml_spec.rb`, `spec/repo/locales_spec.rb` "says plainly what a report sends" |
+| `R4` | `200` is final; `wylaczone` is no error; `odrzucone` is told to the operator; `502`, `429`, `503` are sent again | `Reports.classify_report`, `Reports.backoff`, `ReportSender` (`wait`, `report_counted`, `ReportStore.record_report_problem`/`record_text_lost`, `MinosConsentProblem`); `spec/lib/reports_spec.rb` "the answer to a report", `spec/jobs/minos_reports_spec.rb` "a report (R4)", "records a text the review refused for good", `spec/lib/report_mock_gateway_spec.rb` "reads the mock's refusals", "tells a text the review refused" |
+| `R5` | one report per moderator decision; a retry is not a second report | `ReportStore.record_decision` (the decision's label, reports numbered per decision), the retry keeps the same row; `spec/integration/moderator_decision_spec.rb` "one report per decision", "queues one report for a flag agreed with a deletion, heard twice", `spec/jobs/minos_reports_spec.rb` "keeps the SAME report after 502, 429 and 503", "is atomic: a run that overlaps another sends nothing that run has on its way" |
+| `R6` | a withdrawal is kept and sent again until a `200`, also with the plugin off | `Consent` (`DiscourseEvent.on`, also while disabled), `ReportSender.watch_consent` (a consent off without the event, a relayed key with no withdrawal), `send_withdrawals` (waits for a text on its way, closed only on `"wycofano": true`), `ReportStore.withdraw` (texts deleted), `Reports.classify_withdrawal`; `401 brak_klucza` dropped 30 days after the first refusal (as the phpBB and WordPress plugins); no withdrawal by `id` (README); `spec/jobs/minos_reports_spec.rb` "a withdrawal of consent (R6)", "a multisite forum", `spec/lib/report_mock_gateway_spec.rb` "takes every relayed text back" |
+| `R7` | everything is withdrawn before the key is revoked or the plugin uninstalled | `ApiKeyValidator` (the key cannot change while a relayed text is not withdrawn; free when nothing was relayed), `MinosConsentProblem`, the README's procedure: Discourse has no uninstall hook, so the bounded wait is the administrator's ("Reports of wrong verdicts and the consent"); `spec/jobs/minos_reports_spec.rb` "the key field (R7)", "the dashboard", `spec/repo/settings_yml_spec.rb` "guards the key with the validator" |
 
 ## Tests
 
@@ -374,6 +455,10 @@ It covers the signature on the gateway's vector, the payload reader (client-php'
 the request body and the reading of every answer, the text reduction and the masks,
 every publish/hold decision (including a property over all combinations of verdict,
 setting and flags), the Claude Code rules and the locales.
+
+`spec/lib/report_mock_gateway_spec.rb` runs the report wire against client-php `v0.3.0`'s
+mock (its report routes and `relayed.json`); on a checkout without those routes it only
+checks that R1-R7 still wait in "Shared plugin rules after the pinned version".
 
 `spec/lib/mock_gateway_spec.rb` runs the wire code against the mock gateway over real
 HTTP. It needs a checkout of `minos-moderation/client-php` and `php` with ext-curl:
@@ -528,6 +613,19 @@ a `release` environment with a required reviewer on the `publish` job.
 Verified in Discourse's source (`main`, September 2026) or in
 `discourse-plugin-skeleton`:
 
+- for the reports of wrong verdicts (`main`, December 2026):
+  `DiscourseEvent.trigger(:reviewable_transitioned_to, status, reviewable, acting_user:)`
+  inside `Reviewable#perform`'s transaction; `:post_destroyed`/`:post_recovered` with
+  `(post, opts, user)` (`PostDestroyer`); `Post#unhide!` triggers no event, and the
+  "unhide" action and a disagreed flag set `post.acting_user`; `add_model_callback(:post,
+  :after_save)` (plugin-gated, like `on`); `DiscourseEvent.on` runs whatever the plugin's
+  switch; a setting's `validator:` is constantized when `config/settings.yml` is loaded, so
+  the class is required at the top of `plugin.rb` (core's discourse-github does the same),
+  called through `valid_value?`/`error_message` from `TypeSupervisor#to_db_value` (an
+  invalid value raises `Discourse::InvalidParameters`); `SiteSetting.provider.find(name)`
+  reads the store past the process cache (`DbProvider` queries the database, a boolean is
+  `"t"`/`"f"`); `Jobs::Base#perform` runs a job without `current_site_id` on
+  `RailsMultisite::ConnectionManagement.all_dbs`; `User#human?`, `Guardian#is_category_group_moderator?`;
 - plugin metadata comments, `enabled_site_setting`, `after_initialize`,
   `on(:site_setting_changed)` (`Plugin::Instance#on`, called only while the plugin is
   enabled; the event is triggered by every site setting change, with its name),
