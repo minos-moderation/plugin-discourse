@@ -52,8 +52,11 @@ module MinosModeration
     # confirmed withdrawal 30 days after it was confirmed, a decision's mark 30 days after
     # it was made. One open withdrawal goes without a `200`: one the gateway refused as an
     # unknown key (`401 brak_klucza`) 30 days after that FIRST refusal, because no key can
-    # ever send it (the WordPress and phpBB plugins narrow R6 the same way). Every other
-    # open withdrawal stays.
+    # ever send it (the WordPress and phpBB plugins narrow R6 the same way). An open
+    # withdrawal for a key with no relayed text left (and no request on its way) goes at
+    # once: there is nothing to withdraw, and it would only keep a false alarm on the
+    # dashboard, or wait for good for a key no longer in the settings. Every other open
+    # withdrawal stays.
     #
     # @return [void]
     def self.retain(now)
@@ -86,6 +89,10 @@ module MinosModeration
 
         if row["open"] != true
           ReportStore.remove(key) if row["closed_at"].to_i < cutoff
+        elsif !ReportStore.relayed?(row["key_fp"].to_s) && !ReportStore.in_flight?(row, Time.now.to_i)
+          # Nothing is left to withdraw under its key: the record of relayed texts was
+          # forgotten by a confirmed withdrawal, or never written.
+          ReportStore.remove(key)
         elsif ReportStore.hopeless?(row) && row["refused_at"].to_i < cutoff
           ReportStore.remove(key)
           # As `ReportStore.key_locked?` reads it: a text up to that refusal is past help.

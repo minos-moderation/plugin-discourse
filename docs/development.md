@@ -332,8 +332,11 @@ The shared rules R1-R7 of client-php `v0.3.0`, against its contract's
   one value goes into the header and into the record; a key other than the one the run
   started with releases the claim and stops the run, for reports and withdrawals alike.
 - **Withdrawal** (`Consent`, R6): `DiscourseEvent.on(:site_setting_changed)` (not the
-  plugin's `on`, which runs only while enabled) queues `wszystkie: true` under the current
-  key and every key that relayed a text, and deletes every waiting text. The job's watch
+  plugin's `on`, which runs only while enabled) queues `wszystkie: true` under every key that
+  relayed a text (none under a key that relayed nothing), and deletes every waiting text.
+  Retention drops at once an open withdrawal whose key has no relayed text left (and no
+  request on its way), and the dashboard names only withdrawals with something to
+  withdraw, so no alarm stays for good. The job's watch
   also queues it when the consent went off without the event (`consent_seen`), and for any
   key with a relayed text and no open withdrawal. A withdrawal waits while a report
   carrying a text is on its way (checked again inside its claim), is closed only by `200`

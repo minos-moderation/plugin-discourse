@@ -30,7 +30,8 @@ module MinosModeration
       found = []
       current = Reports.fingerprint(Settings.api_key)
       withdrawals = ReportStore.rows(ReportStore::WITHDRAWAL).map(&:last)
-      open = withdrawals.select { |row| row["open"] == true }
+      # Only one with something to withdraw: a key no text was relayed under is no alarm.
+      open = withdrawals.select { |row| row["open"] == true && ReportStore.relayed?(row["key_fp"]) }
       hopeless, sendable = open.partition { |row| ReportStore.hopeless?(row) }
       mine, others = sendable.partition { |row| row["key_fp"] == current }
       unless mine.empty?

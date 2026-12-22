@@ -307,7 +307,8 @@ decyzji znikają, wysłane czy nie.
 **Wycofanie zgody**: wyłączenie `minos_report_consent` (także przy wyłączonej wtyczce, także
 zmiana wpisana wprost do bazy — wtedy przy najbliższym przebiegu zadania) usuwa tekst z
 każdego czekającego zgłoszenia i kolejkuje wycofanie wszystkich przekazanych tekstów
-(`wszystkie: true`) pod kluczem, pod którym je przekazano. Wtyczka wysyła je co 5 minut
+(`wszystkie: true`) pod kluczem, pod którym je przekazano (gdy żadnego tekstu nie
+przekazano, nie ma czego wycofywać i wtyczka niczego nie wysyła). Wtyczka wysyła je co 5 minut
 także przy wyłączonej wtyczce i ponawia jak zgłoszenia, aż brama potwierdzi wycofanie
 (`"wycofano": true`). Wycofanie czeka, aż skończy się wysyłka zgłoszenia z tekstem, która
 właśnie trwa. Dopóki wycofanie czeka, pulpit administratora mówi o tym z ostatnim statusem

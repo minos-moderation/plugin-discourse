@@ -331,6 +331,7 @@ RSpec.describe Jobs::MinosReports do
 
     it "is queued when the consent is switched off while the plugin is disabled" do
       SiteSetting.minos_report_consent = true
+      store.mark_relayed(key_fp, now - 60)
       SiteSetting.minos_enabled = false
       SiteSetting.minos_report_consent = false
       expect(store.get("withdrawal:#{key_fp}")).to include("open" => true, "key_fp" => key_fp)
@@ -359,6 +360,7 @@ RSpec.describe Jobs::MinosReports do
 
     it "is kept after 429, 502 and 503, and sent while the plugin is disabled (F3)" do
       SiteSetting.minos_enabled = false
+      store.mark_relayed(key_fp, now - 60)
       store.withdraw(key_fp, now)
       stub_request(:post, withdrawal_url).to_return(refusal(503, "wycofanie_niedostepne"))
       run
@@ -371,6 +373,7 @@ RSpec.describe Jobs::MinosReports do
       SiteSetting.minos_report_consent = true
       key_name = queue_report(with_text: true)
       store.set(key_name, store.get(key_name).merge("started_at" => now, "text_out" => true))
+      store.mark_relayed(key_fp, now - 60)
       store.withdraw(key_fp, now)
       stub_request(:post, withdrawal_url).to_return(status: 200, body: { "wycofano" => true }.to_json)
       MinosModeration::ReportSender.send(:send_withdrawals, now)
@@ -389,6 +392,7 @@ RSpec.describe Jobs::MinosReports do
 
     it "is queued by the next run when the consent went off in the database without the event" do
       SiteSetting.minos_report_consent = true
+      store.mark_relayed(key_fp, now - 60)
       run
       expect(store.consent_seen).to include("on" => true)
 
@@ -427,6 +431,51 @@ RSpec.describe Jobs::MinosReports do
       run(now + 31 * 86_400)
       expect(store.get(withdrawal)).to be_nil
       expect(store.relayed).to be_empty
+    end
+    describe "with nothing relayed under its key" do
+      let(:old_fp) { MinosModeration::Reports.fingerprint("wgb2b_klucz_stary_00000000000000000") }
+
+      it "is not queued when the consent goes off: the review holds nothing" do
+        SiteSetting.minos_report_consent = true
+        SiteSetting.minos_report_consent = false
+        expect(store.rows(MinosModeration::ReportStore::WITHDRAWAL)).to be_empty
+
+        consent_elsewhere(true)
+        run
+        consent_elsewhere(false)
+        run(now + 300)
+        expect(store.rows(MinosModeration::ReportStore::WITHDRAWAL)).to be_empty
+        expect(a_request(:post, withdrawal_url)).not_to have_been_made
+      end
+
+      it "is dropped, not kept for good, when it waits for a key no longer in the settings" do
+        store.withdraw(old_fp, now)
+        expect(MinosModeration::MinosConsentProblem.new.call).to be_nil
+
+        run
+        expect(store.get("withdrawal:#{old_fp}")).to be_nil
+      end
+
+      it "is dropped, not retried hourly for good, after a refusal under the current key" do
+        store.withdraw(key_fp, now)
+        stub_request(:post, withdrawal_url).to_return(refusal(403, "nie_ta_powierzchnia"))
+        MinosModeration::ReportSender.send(:send_withdrawals, now)
+        expect(store.get("withdrawal:#{key_fp}")).to include("open" => true, "http" => 403)
+
+        run(now + 3600)
+        expect(store.get("withdrawal:#{key_fp}")).to be_nil
+        expect(MinosModeration::MinosConsentProblem.new.call).to be_nil
+      end
+
+      it "is kept while a text is relayed under its key, however it is refused" do
+        store.mark_relayed(key_fp, now - 60)
+        store.withdraw(key_fp, now)
+        stub_request(:post, withdrawal_url).to_return(refusal(403, "nie_ta_powierzchnia"))
+        run
+        run(now + 3600)
+        expect(store.get("withdrawal:#{key_fp}")).to include("open" => true)
+        expect(MinosModeration::MinosConsentProblem.new.call.message).to include("403")
+      end
     end
   end
 
@@ -476,6 +525,7 @@ RSpec.describe Jobs::MinosReports do
 
   describe "the dashboard (R6, R7)" do
     it "names a withdrawal waiting for the gateway, without the key" do
+      store.mark_relayed(key_fp, now - 60)
       store.withdraw(key_fp, now)
       stub_request(:post, withdrawal_url).to_return(refusal(502, "wycofanie_nieudane"))
       run
@@ -488,6 +538,7 @@ RSpec.describe Jobs::MinosReports do
       expect(ProblemCheck.checks.map(&:identifier)).to include(:minos_consent_problem)
       expect(MinosModeration::MinosConsentProblem.new.call).to be_nil
       SiteSetting.minos_enabled = false
+      store.mark_relayed(key_fp, now - 60)
       store.withdraw(key_fp, now)
       expect(MinosModeration::MinosConsentProblem.new.call).not_to be_nil
     end

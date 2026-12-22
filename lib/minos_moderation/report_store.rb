@@ -225,6 +225,12 @@ module MinosModeration
       rows(RELAYED).to_h { |_key, row| [row["key_fp"].to_s, row["at"].to_i] }
     end
 
+    # @param key_fp [String] a key's fingerprint.
+    # @return [Boolean] whether a text left under the key with no confirmed withdrawal since.
+    def self.relayed?(key_fp)
+      !key_fp.to_s.empty? && !get("#{RELAYED}#{key_fp}").nil?
+    end
+
     # Forgets that texts left under a key, unless one left at or after a moment: they were
     # withdrawn by a withdrawal that started then, or can never be. The clock counts whole
     # seconds, so a text of the same second is kept: one withdrawal more, never one less.
