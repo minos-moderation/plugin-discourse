@@ -380,6 +380,20 @@ RSpec.describe Jobs::MinosReports do
       expect(a_request(:post, withdrawal_url)).not_to have_been_made
     end
 
+    it "checks again inside its claim for a text report that started after the run's check" do
+      store.mark_relayed(key_fp, now - 60)
+      store.withdraw(key_fp, now)
+      # The run's first look finds no text on its way; one is claimed before the
+      # withdrawal's own claim, which must see it.
+      MinosModeration::ReportStore.stubs(:text_in_flight?).returns(false).then.returns(true)
+      stub_request(:post, withdrawal_url).to_return(status: 200, body: { "wycofano" => true }.to_json)
+
+      MinosModeration::ReportSender.send(:send_withdrawals, now)
+
+      expect(a_request(:post, withdrawal_url)).not_to have_been_made
+      expect(store.get("withdrawal:#{key_fp}")).to include("open" => true, "started_at" => 0)
+    end
+
     it "keeps the key marked when a text left after the withdrawal started" do
       store.withdraw(key_fp, now)
       stub_request(:post, withdrawal_url).to_return do
