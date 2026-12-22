@@ -365,14 +365,15 @@ module MinosModeration
     end
 
     # Every row of a queue, each on its own: one that fails is logged and the others go on
-    # (shared plugin rule F6).
+    # (shared plugin rule F6). The log names the queue, never the row's key: a withdrawal's
+    # key carries the fingerprint of the forum's API key.
     #
     # @return [void]
     def self.each_row(prefix)
       ReportStore.rows(prefix).each do |key, row|
         yield(key, row)
       rescue StandardError => e
-        ::Rails.logger.warn("[#{PLUGIN_NAME}] #{key} failed (#{e.class.name})")
+        ::Rails.logger.warn("[#{PLUGIN_NAME}] a row of the #{prefix.delete_suffix(":")} queue failed (#{e.class.name})")
       end
     end
 

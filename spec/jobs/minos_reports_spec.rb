@@ -582,6 +582,18 @@ RSpec.describe Jobs::MinosReports do
     end
   end
 
+  it "never logs the key's fingerprint when a withdrawal's row fails" do
+    store.mark_relayed(key_fp, now - 60)
+    store.withdraw(key_fp, now)
+    MinosModeration::ReportSender.stubs(:retain_withdrawal).raises(StandardError)
+    MinosModeration::ReportSender.stubs(:claim).raises(StandardError)
+    logged = []
+    Rails.logger.stubs(:warn).with { |line| logged << line }
+    run
+    expect(logged.join).to include("withdrawal queue failed (StandardError)")
+    expect(logged.join).not_to include(key_fp)
+  end
+
   it "never logs a text, a body or the key" do
     SiteSetting.minos_report_consent = true
     queue_report(with_text: true)
