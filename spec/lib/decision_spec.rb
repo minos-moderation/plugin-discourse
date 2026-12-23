@@ -607,6 +607,67 @@ RSpec.describe "MinosModeration::Decision" do
     end
   end
 
+  describe "what starts again when the plugin is switched on again (shared plugin rule F9)" do
+    let(:now) { 1_000_000 }
+    let(:off_at) { now - 7200 }
+
+    def resumed(entry, pending: true, turn: now)
+      decision.resumed(entry, since: off_at, pending: pending, now: now, turn: turn)
+    end
+
+    it "queues a waiting post as a next attempt, its time-out counted from its turn" do
+      %w[queued sending submitted].each do |status|
+        entry = {
+          "status" => status,
+          "queued_at" => off_at,
+          "sending_at" => off_at,
+          "submitted_at" => off_at,
+          "attempts" => 2,
+          "attempt" => 2,
+          "digests" => { "2" => "x" },
+        }
+        again = resumed(entry, turn: now + 60)
+        expect(again).to eq(
+          "status" => "queued",
+          "queued_at" => now + 60,
+          "retry_at" => now + 60,
+          "resumed_at" => now,
+          "attempts" => 2,
+          "attempt" => 2,
+          "digests" => { "2" => "x" },
+        )
+        expect(decision.for_entry(again, now: now + 1200, timeout_s: 1200)).to eq(:resubmit)
+        expect(resumed(again)).to be_nil, "restarted twice for one switch"
+      end
+    end
+
+    it "leaves a post a person decided, one queued since, and everything finished" do
+      waiting = { "status" => "submitted", "queued_at" => off_at }
+      expect(resumed(waiting, pending: false)).to be_nil
+      expect(resumed(waiting.merge("queued_at" => off_at + 1))).to be_nil
+      %w[done auto_published nieznany].each do |status|
+        expect(resumed(waiting.merge("status" => status))).to be_nil
+      end
+    end
+
+    it "gives a verdict not applied, and a signal not raised, a fresh day" do
+      day = decision::MAX_REAPPLY_S
+      {
+        "received" => "received_at",
+        "done" => "support_due",
+      }.each do |status, field|
+        entry = { "status" => status, field => off_at - day, "handled_at" => now }
+        expect(decision.for_entry(entry, now: now, timeout_s: 1200)).to eq(:abandon)
+        again = resumed(entry, pending: false)
+        expect(again).to eq(entry.merge("resumed_at" => now))
+        expect(decision.for_entry(again, now: now + 121, timeout_s: 1200)).to eq(:reapply)
+        expect(decision.for_entry(again, now: now + day + 1, timeout_s: 1200)).to eq(:abandon)
+        expect(resumed(again)).to be_nil
+        expect(resumed(entry.merge(field => off_at + 1))).to be_nil
+      end
+    end
+  end
+
   describe "what a pending entry needs" do
     let(:now) { 1_000_000 }
     let(:timeout) { 20 * 60 }

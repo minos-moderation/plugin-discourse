@@ -24,11 +24,18 @@ after_initialize do
   end
 
   # The gateway's pause and limit belong to the key and the address they came for: a new
-  # key or gateway address may send at once.
-  on(:site_setting_changed) do |name, _old_value, _new_value|
+  # key or gateway address may send at once. Heard while the plugin is disabled too (not
+  # through `on`): a key is often replaced then, and what waited must not meet the old
+  # key's limit when the plugin is switched on again (shared plugin rule F9).
+  DiscourseEvent.on(:site_setting_changed) do |name, _old_value, _new_value|
     if %w[minos_api_key minos_gateway_url].include?(name.to_s)
       MinosModeration::Store.forget_refusals
     end
+  end
+
+  # The plugin's own switch (shared plugin rule F9): off is noted, on sends again what waited.
+  DiscourseEvent.on(:site_setting_changed) do |name, old_value, new_value|
+    MinosModeration::Resume.setting_changed(name, old_value, new_value)
   end
 
   # The consent taken back (shared plugin rule R6): heard while the plugin is disabled too,

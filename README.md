@@ -196,8 +196,7 @@ który poda brama, a bez niego po 1, 2, 4… minutach (najwyżej po 15). Na ten 
 przerwy, nie wysyłając zapytań, więc pełna kolejka albo wyczerpany limit kosztuje jedno
 odrzucone zapytanie, a nie jedno na post. Pierwsza przyjęta wysyłka kończy przerwę, a
 zmiana klucza (`minos_api_key`) albo adresu bramy (`minos_gateway_url`) kończy ją od razu,
-razem z komunikatem o limicie — ale tylko przy włączonej wtyczce: zmiana dokonana, gdy
-wtyczka jest wyłączona, przerwy nie kończy (trwa wtedy do swojego końca, najwyżej dobę).
+razem z komunikatem o limicie, także przy wyłączonej wtyczce.
 Po przerwie wszystkie odłożone posty są wysyłane naraz. Gdy brama odmawia na dłużej, niż
 post może czekać na werdykt (`minos_timeout_minutes`) — np. po wyczerpaniu dobowego
 limitu klucza — post od razu przechodzi w tryb awarii, bez czekania i bez zapytania. Tak
@@ -217,7 +216,14 @@ w jakim był (wstrzymany czeka na moderatora, opublikowany zostaje opublikowany)
 notatką „werdyktu nie udało się zastosować przez dobę”.
 
 Wyłączenie wtyczki niczego nie publikuje ani nie usuwa: wstrzymane posty zostają w
-kolejce przeglądu dla moderatorów.
+kolejce przeglądu dla moderatorów. Po **ponownym włączeniu** posty, które czekały na ocenę i
+o których nikt jeszcze nie zdecydował, są wysyłane do bramy od nowa, z nowym czasem na
+werdykt (`minos_timeout_minutes`) — wtyczka nie publikuje ich ani nie oddaje moderatorom
+tylko dlatego, że czas minął, gdy była wyłączona. Długa kolejka idzie po 30 postów na
+minutę, a każdy post ma swój pełny czas. Każda ponowna wysyłka liczy się do limitu klucza.
+Posty, które moderator w tym czasie zatwierdził albo odrzucił, zostają takie, jakimi je
+zostawił. Werdykt, który przyszedł przed wyłączeniem, a nie został zastosowany, wtyczka
+stosuje po włączeniu.
 
 ## Limit żądań Discourse a dostawy werdyktów
 

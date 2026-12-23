@@ -10,13 +10,27 @@ module MinosModeration
   # lost, give up on one that could not be applied for a day (the post stays with the
   # moderators), and forget finished entries after thirty days. One broken entry never
   # stops the pass.
+  #
+  # First, what waited while the plugin was switched off starts again (`Resume`, shared
+  # plugin rule F9), so no post gets the failure mode for the time the plugin was off.
   module Sweep
     # @param now [Integer] the clock, in seconds.
     # @return [void]
     def self.run(now = Time.now.to_i)
+      waiting = Resume.run(now)
+      return unless Settings.enabled_now?
+
       timeout_s = Settings.timeout_s
       Store.each_entry do |id, entry|
-        case Decision.for_entry(entry, now: now, timeout_s: timeout_s)
+        next if waiting.include?(id)
+
+        needs = Decision.for_entry(entry, now: now, timeout_s: timeout_s)
+        # A verdict may outlive a day unapplied only when the plugin was off; the gateway's
+        # masked text may not (A8).
+        if needs != :abandon && Decision.for_retention(entry, now: now) == :drop_masked
+          drop_masked(id, now)
+        end
+        case needs
         when :resubmit
           ::Jobs.enqueue(:minos_submit, reviewable_id: id)
         when :timeout

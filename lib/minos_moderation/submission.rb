@@ -48,8 +48,11 @@ module MinosModeration
     #
     # @return [void]
     def run
-      return unless Settings.enabled?
+      return unless Settings.enabled_now?
 
+      # A post that waited while the plugin was off starts again first: its old time-out must
+      # not decide it here (F9).
+      Resume.entry(@id)
       now = Time.now.to_i
       pause = Store.pause
       return defer(pause, now) if Decision.paused_until(pause, now: now)

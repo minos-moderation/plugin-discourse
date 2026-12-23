@@ -415,6 +415,46 @@ module MinosModeration
       end
     end
 
+    # An entry as it starts again when the plugin is switched on again (shared plugin rule
+    # F9), if it waited at the switch-off and was not restarted since:
+    #
+    # - a post still to be assessed (`queued`, `sending`, `submitted`) whose review item is
+    #   undecided is queued as a next attempt, its time-out counted from `turn`. `attempts`,
+    #   `attempt` and `digests` stay, so the next send has the next number and a verdict for
+    #   an earlier attempt of the same text still counts ({verdict_for_entry?});
+    # - a verdict received and not applied, and a finished entry's support signal not raised,
+    #   get a fresh {MAX_REAPPLY_S}; the gateway's masked text does not ({for_retention}).
+    #
+    # Nothing else restarts: a finished entry, a post the failure mode published, a post a
+    # person decided meanwhile.
+    #
+    # @param entry [Hash{String => Object}] the entry as `Store` keeps it.
+    # @param since [Integer] when the plugin was switched off.
+    # @param pending [Boolean] whether the review item is still undecided.
+    # @param now [Integer] the clock, in seconds.
+    # @param turn [Integer] when the post is to be sent; now, or later in a long queue.
+    # @return [Hash{String => Object}, nil] the entry to store, or nil to leave it.
+    def self.resumed(entry, since:, pending:, now:, turn:)
+      started = ->(field) { (entry["resumed_at"] || entry[field]).to_i }
+      case entry["status"]
+      when "queued", "sending", "submitted"
+        return nil if !pending || started.call("queued_at") > since
+
+        entry.except("sending_at", "submitted_at").merge(
+          "status" => "queued",
+          "queued_at" => turn,
+          "retry_at" => turn,
+          "resumed_at" => now,
+        )
+      when "received"
+        started.call("received_at") > since ? nil : entry.merge("resumed_at" => now)
+      when "done"
+        return nil if !entry["support_due"].is_a?(Integer) || started.call("support_due") > since
+
+        entry.merge("resumed_at" => now)
+      end
+    end
+
     # What a pending entry needs now; the sweeper's rules.
     #
     # @param entry [Hash{String => Object}] the entry as `Store` keeps it.
@@ -426,21 +466,24 @@ module MinosModeration
     #   post to the moderators), `:purge` (a finished entry is old) or nil (nothing yet).
     #   A finished entry whose support signal ({late_support?}) waits for a lost job is
     #   `:reapply` too, for a day, then `:abandon`: the signal is given up, and logged.
+    #   Both days start again when the plugin is switched on again ({resumed}).
     def self.for_entry(entry, now:, timeout_s:)
       age = ->(field) { now - entry[field].to_i }
+      unapplied = ->(field) { now - [entry[field].to_i, entry["resumed_at"].to_i].max }
       case entry["status"]
       when "done", "auto_published"
         return :purge if for_retention(entry, now: now) == :purge
         return nil unless entry["status"] == "done" && entry["support_due"].is_a?(Integer)
 
-        waited = age.call("support_due")
+        waited = unapplied.call("support_due")
         return :abandon if waited > MAX_REAPPLY_S
 
         :reapply if waited > REAPPLY_AFTER_S
       when "received"
-        return :abandon if age.call("received_at") > MAX_REAPPLY_S
+        waited = unapplied.call("received_at")
+        return :abandon if waited > MAX_REAPPLY_S
 
-        :reapply if age.call("received_at") > REAPPLY_AFTER_S
+        :reapply if waited > REAPPLY_AFTER_S
       when "submitted"
         :timeout if age.call("submitted_at") > timeout_s
       when "queued"

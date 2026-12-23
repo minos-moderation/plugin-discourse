@@ -21,14 +21,16 @@ module MinosModeration
   #   or given up after a day: `support_given_up_at`; `Decision.late_support?`);
   #   `original_digest` (never the unmasked text; an entry written before S8b may also
   #   have `original_title_digest`); `post_id` (of a post the failure mode published);
-  #   `outcome` and `reason` (what was done, and why).
+  #   `outcome` and `reason` (what was done, and why); `resumed_at` (when the plugin was
+  #   switched on again and the entry's clock started anew: `Resume`).
   #
   # Plus, for the admin dashboard, `problem` (the gateway's last refusal of the forum's
   # configuration) and `limit` (the gateway's last "not before T": a daily limit or an
   # overload). Kept apart, so that neither hides the other; the gateway's next `202`
   # clears both. And `pause`, the shared "send nothing before T" after any refusal to be
-  # retried (`Decision.pause_until`), which the next `202` clears too. Every
-  # read-modify-write of an entry happens under {lock}.
+  # retried (`Decision.pause_until`), which the next `202` clears too. And
+  # `switched_off` (`at`), while entries wait for the plugin to be switched on again
+  # (`Resume`). Every read-modify-write of an entry happens under {lock}.
   module Store
     # The prefix of an entry's key.
     PREFIX = "pending:"
@@ -41,6 +43,9 @@ module MinosModeration
 
     # The key of the shared pause: no post is sent before its `until`.
     PAUSE = "pause"
+
+    # The key of the mark that the plugin was switched off (`Resume`).
+    SWITCHED_OFF = "switched_off"
 
     # @param id [Integer] a reviewable's id.
     # @return [Hash{String => Object}, nil] its entry.
@@ -110,6 +115,35 @@ module MinosModeration
           value = ::PluginStore.cast_value(row.type_name, row.value)
           yield(id, value.to_h) if id && value.is_a?(Hash)
         end
+    end
+
+    # @return [Boolean] whether there is any entry.
+    def self.entries?
+      ::PluginStoreRow
+        .where(plugin_name: PLUGIN_NAME)
+        .where("key LIKE ?", "#{PREFIX}%")
+        .exists?
+    end
+
+    # @return [Hash{String => Object}, nil] since when entries wait for the plugin to be
+    #   switched on again (`at`, epoch seconds), or nil when none does.
+    def self.switched_off
+      value = ::PluginStore.get(PLUGIN_NAME, SWITCHED_OFF)
+      value.is_a?(Hash) ? value.to_h : nil
+    end
+
+    # @param now [Integer] when the plugin was switched off.
+    # @return [void]
+    def self.record_switched_off(now)
+      switch_lock { ::PluginStore.set(PLUGIN_NAME, SWITCHED_OFF, { "at" => Integer(now) }) }
+    end
+
+    # Forgets the mark, unless the plugin was switched off again since it was read.
+    #
+    # @param mark [Hash{String => Object}] {switched_off}, as the pass that is over read it.
+    # @return [void]
+    def self.forget_switched_off(mark)
+      switch_lock { ::PluginStore.remove(PLUGIN_NAME, SWITCHED_OFF) if switched_off == mark }
     end
 
     # @return [Hash{String => Object}, nil] the last configuration problem: `reason`,
@@ -217,6 +251,10 @@ module MinosModeration
       "#{PREFIX}#{Integer(id)}"
     end
 
-    private_class_method :key
+    def self.switch_lock(&block)
+      ::DistributedMutex.synchronize("#{PLUGIN_NAME}:switch", &block)
+    end
+
+    private_class_method :key, :switch_lock
   end
 end
