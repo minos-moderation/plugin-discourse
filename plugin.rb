@@ -24,17 +24,35 @@ after_initialize do
   end
 
   # The gateway's pause and limit belong to the key and the address they came for: a new
-  # key or gateway address may send at once.
-  on(:site_setting_changed) do |name, _old_value, _new_value|
+  # key or gateway address may send at once. Heard while the plugin is disabled too (not
+  # through `on`): a key is often replaced then, and what waited must not meet the old
+  # key's limit when the plugin is switched on again (shared plugin rule F9).
+  DiscourseEvent.on(:site_setting_changed) do |name, _old_value, _new_value|
     if %w[minos_api_key minos_gateway_url].include?(name.to_s)
       MinosModeration::Store.forget_refusals
     end
+  end
+
+  # The plugin's own switch (shared plugin rule F9): off is noted, on sends again what waited.
+  DiscourseEvent.on(:site_setting_changed) do |name, old_value, new_value|
+    MinosModeration::Resume.setting_changed(name, old_value, new_value)
   end
 
   # The consent taken back (shared plugin rule R6): heard while the plugin is disabled too,
   # so not through `on`, whose block runs only while it is enabled.
   DiscourseEvent.on(:site_setting_changed) do |name, old_value, new_value|
     MinosModeration::Consent.setting_changed(name, old_value, new_value)
+  end
+
+  # What keeps the plugin from working, on every page of the admin panel (shared plugin rule
+  # F8): administrators only, and only while the plugin is enabled.
+  add_to_serializer(
+    :current_user,
+    :minos_setup_notice,
+    include_condition: -> { object.admin? },
+  ) { MinosModeration::SetupNotice.for_page }
+  DiscourseEvent.on(:site_setting_changed) do |name, _old_value, _new_value|
+    MinosModeration::SetupNotice.setting_changed(name)
   end
 
   # A moderator's decision against a verdict (shared plugin rule R1), while enabled (F3).

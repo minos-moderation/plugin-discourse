@@ -93,17 +93,34 @@ RSpec.describe "The plugin's locale files" do
     end
   end
 
+  it "has a text for the notice of the admin panel (shared plugin rule F8)" do
+    notice = tree("server", "pl_PL").dig("minos_moderation", "notice")
+    %w[not_ready withdrawal].each { |key| expect(notice[key]).to include("%{szczegoly}"), key }
+    expect(tree("client", "pl_PL").dig("js", "minos_moderation", "open_settings")).to be_a(String)
+  end
+
   it "has a text for every notice about reports and the consent (shared plugin rules R3, R6, R7)" do
     texts = tree("server", "pl_PL")
     problems = texts.dig("minos_moderation", "consent_problems")
-    %w[withdrawal_waiting withdrawal_other_key withdrawal_unknown_key report_refused text_lost].each do |key|
+    %w[
+      withdrawal_waiting withdrawal_no_address withdrawal_other_key withdrawal_unknown_key withdrawal_ended
+      report_refused text_lost
+    ].each do |key|
       expect(problems[key]).to be_a(String), key
     end
     expect(texts.dig("minos_moderation", "errors", "key_relayed")).to be_a(String)
     expect(texts.dig("dashboard", "problem", "minos_consent_problem")).to include("%{szczegoly}")
-    message = texts.dig("system_messages", "minos_withdrawal_failed")
-    expect(message["subject_template"]).to be_a(String)
-    expect(message["text_body_template"]).to include("%{http}", "%{kod}", "%{base_url}/admin")
+    blocks = texts.dig("minos_moderation", "withdrawal_blocks")
+    %w[other_key no_key address].each { |key| expect(blocks[key]).to be_a(String), key }
+    {
+      "minos_withdrawal_failed" => ["%{http}", "%{kod}", "%{base_url}/admin"],
+      "minos_withdrawal_blocked" => ["%{powod}", "%{base_url}/admin"],
+      "minos_withdrawal_ended" => ["%{kod}"],
+    }.each do |type, needed|
+      message = texts.dig("system_messages", type)
+      expect(message["subject_template"]).to be_a(String), type
+      expect(message["text_body_template"]).to include(*needed)
+    end
   end
 
   it "says plainly what a report sends, and that the consent is off by default (R3)" do

@@ -5,8 +5,9 @@ require "digest"
 module MinosModeration
   # Sends what waits in `ReportStore` (`Jobs::MinosReports`, every five minutes, on every
   # site of a multisite forum): first the plugin's own retention and the consent's watch,
-  # then the withdrawals of consent whatever the switch (shared plugin rules F3, R6), then
-  # the reports of wrong verdicts while the plugin is enabled (R4).
+  # then the withdrawals of consent whatever the switch (shared plugin rules F3, R6), and
+  # what keeps one from being sent at all, then the reports of wrong verdicts while the
+  # plugin is enabled (R4).
   #
   # Every request is claimed first: under `ReportStore.lock` the row is read again and
   # marked as on its way (`started_at`), so two runs that overlap never send it twice, and a
@@ -18,7 +19,8 @@ module MinosModeration
   # sent under another).
   #
   # A report (R3, R4): marked as on its way with its text first, so a withdrawal queued from
-  # then on waits for it; only then is the consent read, from the database; the text goes
+  # then on waits for it; only then are the plugin's switch and the consent read, from the
+  # database: switched off meanwhile, nothing is sent and the run stops (R3); the text goes
   # only with the consent on NOW and while it is still the text that was assessed (its
   # digest), and the key is recorded as having relayed a text before it leaves (R7).
   # `200` is final whatever `przekazanie` says (`odrzucone` is told to the administrator);
@@ -29,8 +31,9 @@ module MinosModeration
   # A withdrawal (R6) goes only under the key it is for, never while a report carrying a
   # text may be on its way, and ends only with a `200` that says `"wycofano": true`. The
   # same retries; a refusal that sending again cannot cure is told to the administrator
-  # and tried again hourly. The log gets the status and the code, never the body, the text
-  # or the key.
+  # and tried again hourly. One that cannot be sent at all (its key is not the forum's, the
+  # gateway's address is unusable) is told as well, and so is one that ends without a
+  # confirmation. The log gets the status and the code, never the body, the text or the key.
   module ReportSender
     # Requests of each kind one run sends at most.
     BATCH = 20
@@ -42,25 +45,32 @@ module MinosModeration
     # message (`AdminAlert`); a refusal sending again cannot cure tells them at once.
     ALERT_AFTER_S = 3600
 
+    # Why a withdrawal cannot be sent at all: the forum has another key, or none, or the
+    # gateway's address is unusable (`minos_moderation.withdrawal_blocks` in the locales).
+    BLOCKS = %w[other_key no_key address].freeze
+
     # @param now [Integer] the clock, in seconds.
     # @return [void]
     def self.run(now = Time.now.to_i)
       step("retention") { retain(now) }
       step("consent") { watch_consent(now) }
+      step("blocked withdrawals") { note_blocked(now) }
       step("withdrawals") { send_withdrawals(now) }
-      step("reports") { send_reports(now) } if Settings.enabled?
+      step("reports") { send_reports(now) } if Settings.enabled_now?
     end
 
     # The plugin's own retention for its report data (shared plugin rule A8), whatever the
     # switch: a report is forgotten 30 days after its decision whatever its state, a
     # confirmed withdrawal 30 days after it was confirmed, a decision's mark 30 days after
-    # it was made. One open withdrawal goes without a `200`: one the gateway refused as an
-    # unknown key (`401 brak_klucza`) 30 days after that FIRST refusal, because no key can
-    # ever send it (the WordPress and phpBB plugins narrow R6 the same way). An open
-    # withdrawal for a key with no relayed text left (and no request on its way) goes at
-    # once: there is nothing to withdraw, and it would only keep a false alarm on the
-    # dashboard, or wait for good for a key no longer in the settings. Every other open
-    # withdrawal stays.
+    # it was made. An open withdrawal ends without a `200` in three cases only (and never
+    # with a request on its way), the last two of them loudly:
+    #
+    # - it covers nothing (no text is recorded as relayed under its key) and its key is no
+    #   longer the forum's: at once, there is nothing to withdraw and no key to do it with;
+    # - the gateway answered that it does not know the forum's key (`401 brak_klucza`), and
+    #   answered so again once 30 days had passed since the FIRST such refusal. Another last
+    #   answer means that a `200` may still come;
+    # - its key was replaced 30 days ago: a key withdraws only what it relayed.
     #
     # @return [void]
     def self.retain(now)
@@ -77,45 +87,105 @@ module MinosModeration
           ReportStore.remove(key) if row && row["at"].to_i < cutoff
         end
       end
-      each_row(ReportStore::WITHDRAWAL) { |key, _row| retain_withdrawal(key, cutoff) }
-      [ReportStore::TEXT_LOST, ReportStore::REPORT_PROBLEM].each do |key|
+      current_fp = Reports.fingerprint(Settings.api_key_now)
+      each_row(ReportStore::WITHDRAWAL) { |key, _row| retain_withdrawal(key, now, current_fp) }
+      [
+        ReportStore::TEXT_LOST,
+        ReportStore::REPORT_PROBLEM,
+        ReportStore::WITHDRAWAL_ENDED,
+      ].each do |key|
         row = ReportStore.get(key)
         ReportStore.remove(key) if row && row["at"].to_i < cutoff
       end
     end
 
     # @return [void]
-    def self.retain_withdrawal(key, cutoff)
-      dropped = false
+    def self.retain_withdrawal(key, now, current_fp)
+      cutoff = now - ReportStore::KEEP_S
+      ended = nil
       ReportStore.lock do
         row = ReportStore.get(key)
         next unless row
 
         if row["open"] != true
           ReportStore.remove(key) if row["closed_at"].to_i < cutoff
-        elsif !ReportStore.relayed?(row["key_fp"].to_s) && !ReportStore.in_flight?(row, Time.now.to_i)
-          # Nothing is left to withdraw under its key: the record of relayed texts was
-          # forgotten by a confirmed withdrawal, or never written.
+          next
+        end
+        next if ReportStore.in_flight?(row, Time.now.to_i)
+
+        key_fp = row["key_fp"].to_s
+        past_help = past_help_at(row, cutoff, current_fp)
+        if key_fp != current_fp && !ReportStore.relayed?(key_fp)
           ReportStore.remove(key)
-        elsif ReportStore.hopeless?(row) && row["refused_at"].to_i < cutoff
+        elsif past_help
           ReportStore.remove(key)
-          # As `ReportStore.key_locked?` reads it: a text up to that refusal is past help.
-          ReportStore.forget_relayed(row["key_fp"].to_s, row["refused_at"].to_i + 1)
-          dropped = true
+          ReportStore.forget_relayed(key_fp, past_help + 1)
+          ended = row
         end
       end
-      return unless dropped
+      return unless ended
 
-      ::Rails.logger.warn(
-        "[#{PLUGIN_NAME}] a withdrawal of consent the gateway refused as an unknown key " \
-          "(HTTP 401, kod #{Reports::UNKNOWN_KEY}) for 30 days was dropped",
-      )
+      log("a withdrawal of consent ended without the gateway's confirmation after 30 days",
+          Reports::Outcome.new(http: ended["http"], code: ended["code"]))
+      ReportStore.record_withdrawal_ended([Time.now.to_i, now].max)
+      AdminAlert.withdrawal_ended(code: ended["code"])
+    end
+
+    # Whether an open withdrawal is given up (the last two cases of {retain}), and the moment
+    # up to which the texts under its key are past help: the LAST refusal of the key, so that
+    # an earlier text starts no second 30 days; one that left later gets a withdrawal of its
+    # own.
+    #
+    # @return [Integer, nil] epoch seconds, or nil when the withdrawal goes on.
+    def self.past_help_at(row, cutoff, current_fp)
+      if row["key_fp"] == current_fp
+        waited = row["answered_at"].to_i - row["refused_at"].to_i
+        row["unknown_at"].to_i if ReportStore.hopeless?(row) && waited >= ReportStore::KEEP_S
+      elsif row["replaced_at"].to_i.positive? && row["replaced_at"].to_i < cutoff
+        Time.now.to_i
+      end
+    end
+
+    # What keeps the open withdrawals from being sent at all, noted on each: the forum has
+    # another key, or none, or the gateway's address is unusable. Nothing cures that but the
+    # administrator, so it is loud at once: the log (when it begins), the dashboard and a
+    # message (`AdminAlert`, once a day while it lasts).
+    #
+    # @return [void]
+    def self.note_blocked(now)
+      current_fp = Reports.fingerprint(Settings.api_key_now)
+      address = !Scores.endpoint(Settings.gateway_url, path: Reports::WITHDRAWAL_PATH).nil?
+      each_row(ReportStore::WITHDRAWAL) do |key, seen|
+        next unless seen["open"] == true
+
+        mine = seen["key_fp"] == current_fp
+        block =
+          if !mine
+            current_fp.empty? ? "no_key" : "other_key"
+          elsif !address
+            "address"
+          end
+        replaced_at = mine ? 0 : [seen["replaced_at"].to_i, 0].max
+        replaced_at = now if !mine && replaced_at.zero?
+        if seen["blocked"] != block || seen["replaced_at"].to_i != replaced_at
+          ReportStore.update(key) do |row|
+            row.merge("blocked" => block, "replaced_at" => replaced_at)
+          end
+        end
+        next unless block
+
+        log("a withdrawal of consent cannot be sent (#{block})") if seen["blocked"] != block
+        AdminAlert.withdrawal_blocked(block)
+      end
     end
 
     # The consent's watch (R6): when the consent is off, no waiting report keeps a text;
     # a consent seen on before and off now is taken back even when Discourse's event did
     # not run (a value written straight into the database, a failed handler); and a key a
-    # text left under gets a withdrawal of everything when none is open for it.
+    # text left under gets a withdrawal of everything when none is open for it. A key the
+    # forum replaced gets one with the consent on too: the settings page refuses to replace
+    # such a key (`ApiKeyValidator`), a value written straight into the database does not ask,
+    # and only the old key can take back what left under it (R7).
     #
     # @return [void]
     def self.watch_consent(now)
@@ -124,10 +194,15 @@ module MinosModeration
       unless on
         ReportStore.drop_texts
         Consent.withdraw_everything(now) if seen && seen["on"] == true
-        ReportStore.relayed.each_key do |key_fp|
-          withdrawal = ReportStore.get("#{ReportStore::WITHDRAWAL}#{key_fp}")
-          ReportStore.withdraw(key_fp, now) unless withdrawal && withdrawal["open"] == true
-        end
+      end
+      current_fp = Reports.fingerprint(Settings.api_key_now)
+      ReportStore.relayed.each_key do |key_fp|
+        next if on && key_fp == current_fp
+
+        withdrawal = ReportStore.get("#{ReportStore::WITHDRAWAL}#{key_fp}")
+        next if withdrawal && withdrawal["open"] == true
+
+        ReportStore.withdraw(key_fp, now, keep_texts: on)
       end
       ReportStore.record_consent_seen(on, now) if seen.nil? || seen["on"] != on
     end
@@ -139,7 +214,9 @@ module MinosModeration
     def self.send_withdrawals(now)
       key_fp = Reports.fingerprint(Settings.api_key_now)
       endpoint = Scores.endpoint(Settings.gateway_url, path: Reports::WITHDRAWAL_PATH)
-      return if key_fp.empty? || endpoint.nil? || ReportStore.text_in_flight?(now)
+      # Without a key or an address nothing can go: `note_blocked` has said so.
+      return if key_fp.empty? || endpoint.nil?
+      return if ReportStore.text_in_flight?([Time.now.to_i, now].max)
 
       sent = 0
       each_row(ReportStore::WITHDRAWAL) do |key, row|
@@ -244,6 +321,11 @@ module MinosModeration
       api_key = request_key(key, claimed, key_fp)
       return :stop unless api_key
 
+      unless Settings.enabled_now?
+        # Switched off since the run started: the report waits (F3, R3).
+        release(key, claimed)
+        return :stop
+      end
       consent = Settings.consent_now?
       ready =
         ReportStore.update(key) do |row|
@@ -272,10 +354,16 @@ module MinosModeration
       # R6: a text counts as relayed until its request is over. A request may outlive
       # `ReportStore::STALE_S` (Net::HTTP's timeouts count per phase and per read, not for
       # the whole request), so a withdrawal may have been sent and confirmed meanwhile;
-      # recorded again at the answer, the text outlives that confirmation
-      # (`forget_relayed` keeps a text that left after the withdrawal started), and the
-      # next run's consent watch queues the withdrawal again.
-      ReportStore.lock { ReportStore.mark_relayed(key_fp, [Time.now.to_i, now].max) } unless text.empty?
+      # recorded again at its end, whether an answer, a time-out or a failure, the text
+      # outlives that confirmation (`forget_relayed` keeps a text that left after the
+      # withdrawal started), and the withdrawal is queued again.
+      unless text.empty?
+        ended_at = [Time.now.to_i, now].max
+        ReportStore.lock { ReportStore.mark_relayed(key_fp, ended_at) }
+        if ReportStore.withdrawn_since?(key_fp, claimed["started_at"].to_i)
+          ReportStore.withdraw(key_fp, ended_at, keep_texts: Settings.consent_now?)
+        end
+      end
       case outcome.kind
       when :counted
         report_counted(key, outcome, now)
@@ -322,7 +410,8 @@ module MinosModeration
         case outcome.kind
         when :withdrawn
           ReportStore.forget_relayed(row["key_fp"].to_s, started)
-          row.merge("open" => false, "closed_at" => now, "started_at" => 0, "http" => 200, "code" => nil)
+          closed_at = [Time.now.to_i, now].max
+          row.merge("open" => false, "closed_at" => closed_at, "started_at" => 0, "http" => 200, "code" => nil)
         when :retry
           pause = Reports.backoff(claimed["attempts"].to_i, outcome.retry_in)
           row.merge(failed(row, outcome, now).merge("retry_at" => now + pause))
@@ -330,7 +419,10 @@ module MinosModeration
           row.merge(failed(row, outcome, now).merge("retry_at" => now + Reports::MAX_BACKOFF_S))
         end
       end
-      if outcome.kind != :withdrawn && claimed["code"] != outcome.code
+      # The first failure and every new one: not the same one every hour, and never none, as
+      # a gateway that does not answer has no code to differ by.
+      if outcome.kind != :withdrawn &&
+           (claimed["attempts"] == 1 || claimed.values_at("http", "code") != [outcome.http, outcome.code])
         log("withdrawal of consent not confirmed, kept and sent again", outcome)
       end
       if outcome.kind == :refused ||
@@ -343,10 +435,20 @@ module MinosModeration
     # @return [Hash] the fields of a withdrawal the gateway did not confirm.
     def self.failed(row, outcome, now)
       refused_at = row["refused_at"].to_i
-      if refused_at.zero? && outcome.http == 401 && outcome.code == Reports::UNKNOWN_KEY
-        refused_at = now
+      unknown_at = row["unknown_at"].to_i
+      if outcome.http == 401 && outcome.code == Reports::UNKNOWN_KEY
+        refused_at = now if refused_at.zero?
+        # The clock at the answer, as a relayed text's own mark is: the two are compared.
+        unknown_at = [Time.now.to_i, now].max
       end
-      { "started_at" => 0, "http" => outcome.http, "code" => outcome.code, "refused_at" => refused_at }
+      {
+        "started_at" => 0,
+        "http" => outcome.http,
+        "code" => outcome.code,
+        "answered_at" => now,
+        "refused_at" => refused_at,
+        "unknown_at" => unknown_at,
+      }
     end
 
     # Keeps a report the gateway did not count: the same report, later.
@@ -403,6 +505,8 @@ module MinosModeration
     end
 
     private_class_method :retain_withdrawal,
+                         :past_help_at,
+                         :note_blocked,
                          :claim,
                          :request_key,
                          :release,

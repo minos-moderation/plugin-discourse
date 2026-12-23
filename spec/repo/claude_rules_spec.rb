@@ -18,8 +18,11 @@ RSpec.describe "The rules for Claude Code sessions" do
   # Bytes, for every `CLAUDE.md` below the root.
   let(:scoped_limit) { 1600 }
 
-  # Agents allowed to edit files. Every other agent is read-only.
+  # Agents allowed to edit files. Every other agent is read-only: it lists its tools, and
+  # none of `writing_tools` among them. Bash can write too, so such an agent's file says
+  # that it is read-only by instruction.
   let(:writers) { %w[programista programista-prosty] }
+  let(:writing_tools) { %w[Edit Write MultiEdit NotebookEdit] }
 
   # What a Sonnet agent that edits files must name as off limits: the webhook controller,
   # the signature verifier and its vector, the submission job, the NewPostManager handler,
@@ -61,10 +64,10 @@ RSpec.describe "The rules for Claude Code sessions" do
     found
   end
 
-  # Every project agent by file name: its front matter and its body.
-  def agents
-    files = Dir.glob(File.join(root, ".claude/agents/*.md")).sort
-    expect(files).not_to be_empty, "no agents found in .claude/agents/"
+  # Every agent of a folder by file name: its front matter and its body.
+  def agents(folder = ".claude/agents")
+    files = Dir.glob(File.join(root, folder, "*.md")).sort
+    expect(files).not_to be_empty, "no agents found in #{folder}/"
     files.to_h do |file|
       text = File.read(file, encoding: "UTF-8")
       fields = {}
@@ -80,9 +83,41 @@ RSpec.describe "The rules for Claude Code sessions" do
     end
   end
 
+  # An agent whose file has no `tools:` line inherits every tool, Edit and Write included;
+  # a line this cannot read (a YAML list below it, a wildcard) counts as such.
   def writes?(fields)
-    tools = fields.fetch("tools", "").split(",").map(&:strip)
-    tools.include?("Edit") || tools.include?("Write")
+    tools = fields["tools"].to_s.delete("[]\"'").split(",").map(&:strip)
+    tools.empty? || tools.include?("*") || tools.any? { |tool| writing_tools.include?(tool) }
+  end
+
+  # The items of one list of a Sonnet writer's body: of the paragraph the opening line
+  # begins (it may be wrapped), the lines from the first item to the last. Nil when the
+  # body has no such list.
+  def list_after(body, opening)
+    lines = body.lines.drop_while { |line| !line.match?(opening) }.drop(1)
+    paragraph = lines.take_while { |line| !line.strip.empty? }
+    items = paragraph.drop_while { |line| !line.start_with?("- ") }.take_while { |line| line.match?(/\A(?:- |  )\S/) }
+    items.empty? ? nil : items.join
+  end
+
+  # What is wrong with an agent's right to write: a reviewer that may, or a Sonnet writer
+  # whose lists do not keep the risk paths out.
+  def write_errors(name, agent)
+    return [] unless writes?(agent[:fields])
+    return ["#{name} is read-only: it must list its tools, without #{writing_tools.join(", ")}"] unless writers.include?(name)
+    return [] unless agent[:fields]["model"] == "sonnet"
+
+    allowed = list_after(agent[:body], /You may change:\s*\z/)
+    risk = list_after(agent[:body], /\ARisk list\b/)
+    return ["#{name} has no list \"You may change\""] unless allowed
+    return ["#{name} has no \"Risk list\""] unless risk
+
+    sonnet_risk_markers.flat_map do |marker|
+      found = []
+      found << "#{name} must name #{marker} in its risk list" unless risk.include?(marker)
+      found << "#{name} names the risk path #{marker} under \"You may change\"" if allowed.include?(marker)
+      found
+    end
   end
 
   it "keeps the root file within its budget" do
@@ -108,27 +143,37 @@ RSpec.describe "The rules for Claude Code sessions" do
     end
   end
 
-  it "lets only an implementing agent write, and never on Fable" do
-    agents.each do |name, agent|
-      if writers.include?(name)
-        expect(agent[:fields]["model"]).not_to eq("fable"), "#{name}: Fable does not implement"
-      else
-        expect(writes?(agent[:fields])).to be(false),
-        "#{name} is read-only and may not list Edit or Write"
-      end
+  it "lets only an implementing agent write, never on Fable, and on Sonnet only off the risk list" do
+    found = agents
+    expect(found.keys).to include(*writers)
+    expect(found.keys - writers).not_to be_empty, "no reviewer was found: the check checks nothing"
+    sonnet = found.select { |name, agent| writers.include?(name) && agent[:fields]["model"] == "sonnet" }
+    expect(sonnet).not_to be_empty, "no Sonnet agent that writes was found: the check checks nothing"
+    found.each do |name, agent|
+      expect(write_errors(name, agent)).to eq([])
+      next unless writers.include?(name)
+      expect(agent[:fields]["model"]).not_to eq("fable"), "#{name}: Fable does not implement"
     end
   end
 
-  it "has a Sonnet agent that writes name the risk list" do
-    checked = 0
-    agents.each do |name, agent|
-      next if agent[:fields]["model"] != "sonnet" || !writes?(agent[:fields])
-      checked += 1
-      sonnet_risk_markers.each do |marker|
-        expect(agent[:body]).to include(marker), "#{name} must name #{marker} as off limits"
-      end
+  # The checker itself, on two agent files that are wrong on purpose (`spec/fixtures/agents/`).
+  it "refuses a reviewer without a tools line, and a risk path under \"You may change\"" do
+    wrong = agents("spec/fixtures/agents")
+    expect(wrong.keys).to contain_exactly("reviewer-without-tools", "programista-prosty")
+    expect(write_errors("reviewer-without-tools", wrong["reviewer-without-tools"])).to match([/must list its tools/])
+    expect(write_errors("programista-prosty", wrong["programista-prosty"])).to eq(
+      [
+        "programista-prosty names the risk path spec/fixtures/signature.json under \"You may change\"",
+        "programista-prosty must name .github/ in its risk list",
+      ],
+    )
+  end
+
+  it "takes every writing tool, and a line it cannot read, for the right to write" do
+    ["Read, Edit", "Read, Write", "NotebookEdit", "[Read, MultiEdit]", "*", ""].each do |tools|
+      expect(writes?({ "tools" => tools })).to be(true), tools
     end
-    expect(checked).to be > 0, "no Sonnet agent that writes was found: the check checks nothing"
+    expect(writes?({ "tools" => "Read, Grep, Glob, Bash" })).to be(false)
   end
 
   # Runs a hook command as Claude Code does: through the shell, in the project, with the

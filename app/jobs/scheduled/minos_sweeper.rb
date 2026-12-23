@@ -5,7 +5,8 @@ module ::Jobs
   # (`MinosModeration::Sweep`). While the plugin is disabled only the plugin's own
   # retention runs (`Sweep.retain`: the 30-day deletion and the masked text of a verdict
   # that waited over a day); the posts it held stay in the review queue for the
-  # moderators, and nothing is sent, applied or timed out.
+  # moderators, and nothing is sent, applied or timed out. What waits then starts again once
+  # the plugin is switched on (`Resume`), so the sweeper notes that it is off.
   class MinosSweeper < ::Jobs::Scheduled
     every 5.minutes
 
@@ -13,9 +14,10 @@ module ::Jobs
     # @return [void]
     def execute(_args)
       now = Time.now.to_i
-      return ::MinosModeration::Sweep.retain(now) unless ::MinosModeration::Settings.enabled?
+      return ::MinosModeration::Sweep.run(now) if ::MinosModeration::Settings.enabled_now?
 
-      ::MinosModeration::Sweep.run(now)
+      ::MinosModeration::Resume.note_off(now)
+      ::MinosModeration::Sweep.retain(now)
     end
   end
 end

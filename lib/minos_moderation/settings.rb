@@ -12,6 +12,15 @@ module MinosModeration
       SiteSetting.minos_enabled
     end
 
+    # The plugin's switch as the settings' store holds it now, past this process's cache (as
+    # {consent_now?}): the jobs read it, so none sends for a plugin just switched off in
+    # another process, or skips its work for one just switched on.
+    #
+    # @return [Boolean]
+    def self.enabled_now?
+      stored_on?("minos_enabled")
+    end
+
     # @return [String] the gateway's base URL as the administrator typed it.
     def self.gateway_url
       SiteSetting.minos_gateway_url.to_s.strip
@@ -63,9 +72,16 @@ module MinosModeration
     #
     # @return [Boolean]
     def self.consent_now?
-      row = ::SiteSetting.provider.find(CONSENT.to_sym)
+      stored_on?(CONSENT)
+    end
+
+    # @param name [String] a boolean setting whose default is off.
+    # @return [Boolean] its value in the settings' store.
+    def self.stored_on?(name)
+      row = ::SiteSetting.provider.find(name.to_sym)
       !row.nil? && %w[t true].include?(row.value.to_s)
     end
+    private_class_method :stored_on?
 
     # @return [Boolean] whether posts by moderators and administrators skip the gateway.
     def self.skip_staff?

@@ -13,11 +13,12 @@ You are the cheap tier, so your scope is a LIST, not a judgement. You may change
 - the VALUES of Polish strings in `config/locales/*.yml` (never a key; the `en` files carry
   the same Polish text as `pl_PL`) — the administrator's presentation;
 - `README.md` and `docs/`;
-- test fixtures and test data under `spec/`, except `spec/fixtures/signature.json`;
+- test fixtures and test data under `spec/`;
 - mechanical refactors with no behaviour change that the suite proves (renames within one
   file, formatting, dead-code removal) outside the risk list.
 
-Risk list — STOP before editing and report "needs `programista` (Opus)" with the reason:
+Risk list (it wins over the list above) — STOP before editing and report "needs
+`programista` (Opus)" with the reason:
 - the webhook controller `app/controllers/` and `config/routes.rb`;
 - the signature verifier `lib/minos_moderation/signature.rb`, the payload reader
   `lib/minos_moderation/webhook_payload.rb` and the gateway's vector

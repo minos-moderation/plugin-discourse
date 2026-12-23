@@ -19,20 +19,24 @@ module MinosModeration
   #   state (A8).
   # - `withdrawal:<key fingerprint>`: the withdrawal of everything relayed under a key
   #   (`wszystkie: true`, R6): `key_fp`, `open`, `created_at`, `retry_at`, `attempts`,
-  #   `started_at`, `http`, `code`, `refused_at` (the FIRST `401 brak_klucza`, never reset
-  #   while the withdrawal is open), `closed_at`. Open until the gateway confirms it.
+  #   `started_at`, `http`, `code`, `answered_at` (the last failure: its status, its code and
+  #   when), `refused_at` (the FIRST `401 brak_klucza`, never reset while the withdrawal is
+  #   open) and `unknown_at` (the LAST one), `blocked` (why it cannot be sent at all, one of
+  #   `ReportSender::BLOCKS`), `replaced_at` (since when its key is not the forum's; 0 while
+  #   it is), `closed_at`. Open until the gateway confirms it.
   # - `relayed:<key fingerprint>`: that a text left under a key (`key_fp`, `at`), recorded
   #   before it leaves and forgotten once a withdrawal of everything that started after it
   #   is confirmed. While it is there the key must not be replaced (R7).
   # - `consent_seen`: the consent as the sender last read it (`on`), so a consent switched
   #   off without Discourse's event (straight in the database) is still taken back.
   # - `report_problem` (the last report the gateway refused as a wrong request: `http`,
-  #   `kod`, `at`) and `text_lost` (when the review last refused a consented text: `at`),
-  #   for the administrator's dashboard.
+  #   `kod`, `at`), `text_lost` (when the review last refused a consented text: `at`) and
+  #   `withdrawal_ended` (when a withdrawal last ended without a confirmation: `at`), for
+  #   the administrator's dashboard.
   #
   # A key is stored as its fingerprint only (`Reports.fingerprint`), never itself. Every
-  # read-modify-write happens under {lock}; a row read under it and found gone is never
-  # written back.
+  # read-modify-write happens under {lock}, and {update} writes by one conditional `UPDATE`
+  # besides, so a row changed or deleted since it was read is never written over or back.
   module ReportStore
     DECISION = "decision:"
     REPORT = "report:"
@@ -41,6 +45,7 @@ module MinosModeration
     CONSENT_SEEN = "consent_seen"
     REPORT_PROBLEM = "report_problem"
     TEXT_LOST = "text_lost"
+    WITHDRAWAL_ENDED = "withdrawal_ended"
 
     # Seconds after which a request that never came back is taken as over: a report or a
     # withdrawal left `started_at` by a process that died is sent again, and a withdrawal
@@ -83,20 +88,34 @@ module MinosModeration
       ::PluginStore.remove(PLUGIN_NAME, key)
     end
 
-    # Changes a row under the lock, only while it exists.
+    # How often {update} reads a row again that changed between its read and its write. Under
+    # the lock that happens only when the lock was lost (Redis restarted, the lock expired).
+    UPDATE_TRIES = 3
+
+    # Changes a row, only while it exists and is still the row that was read: under the
+    # lock, and by one conditional write that must change exactly one row (shared plugin rule
+    # R5). A row changed meanwhile is read again and asked about again; one deleted
+    # meanwhile stays deleted.
     #
     # @param key [String] the row's key.
     # @yieldparam row [Hash{String => Object}] a copy of the row.
     # @yieldreturn [Hash, nil] the row to store, or nil to leave it.
     # @return [Hash, nil] the stored row, or nil.
+    # @raise [RuntimeError] when the row kept changing.
     def self.update(key)
       lock do
-        row = get(key)
-        next nil unless row
+        UPDATE_TRIES.times do
+          stored = ::PluginStoreRow.find_by(plugin_name: PLUGIN_NAME, key: key)
+          row = stored && ::PluginStore.cast_value(stored.type_name, stored.value)
+          return nil unless row.is_a?(Hash)
 
-        changed = yield(row.dup)
-        set(key, changed) if changed
-        changed
+          changed = yield(row.to_h)
+          return nil unless changed
+
+          same = ::PluginStoreRow.where(id: stored.id, value: stored.value)
+          return changed if same.update_all(value: changed.to_json) == 1
+        end
+        raise "#{PLUGIN_NAME}: a row of the report queues kept changing"
       end
     end
 
@@ -166,9 +185,11 @@ module MinosModeration
     #
     # @param key_fp [String] the key's fingerprint.
     # @param now [Integer] the clock, in seconds.
+    # @param keep_texts [Boolean] whether waiting reports keep their texts: only for a key
+    #   the forum replaced while its consent stands (R7); they go under the new key.
     # @return [void]
     # @raise [RuntimeError] when it is not stored; then no text was deleted.
-    def self.withdraw(key_fp, now)
+    def self.withdraw(key_fp, now, keep_texts: false)
       return if key_fp.to_s.empty?
 
       lock do
@@ -186,11 +207,15 @@ module MinosModeration
             "started_at" => open ? before["started_at"].to_i : 0,
             "http" => open ? before["http"] : nil,
             "code" => open ? before["code"] : nil,
+            "answered_at" => open ? before["answered_at"].to_i : 0,
             "refused_at" => open ? before["refused_at"].to_i : 0,
+            "unknown_at" => open ? before["unknown_at"].to_i : 0,
+            "blocked" => open ? before["blocked"] : nil,
+            "replaced_at" => open ? before["replaced_at"].to_i : 0,
             "closed_at" => 0,
           },
         )
-        drop_texts_locked
+        drop_texts_locked unless keep_texts
       end
     end
 
@@ -234,6 +259,19 @@ module MinosModeration
       !key_fp.to_s.empty? && !get("#{RELAYED}#{key_fp}").nil?
     end
 
+    # Whether a withdrawal of a key was sent after a moment, or is being sent: a report whose
+    # request began then and ends now may have brought its text after it (R6).
+    #
+    # @param key_fp [String] the key's fingerprint.
+    # @param since [Integer] epoch seconds.
+    # @return [Boolean]
+    def self.withdrawn_since?(key_fp, since)
+      row = get("#{WITHDRAWAL}#{key_fp}")
+      return false unless row
+
+      (row["open"] == true ? row["started_at"] : row["closed_at"]).to_i >= since
+    end
+
     # Forgets that texts left under a key, unless one left at or after a moment: they were
     # withdrawn by a withdrawal that started then, or can never be. The clock counts whole
     # seconds, so a text of the same second is kept: one withdrawal more, never one less.
@@ -249,8 +287,10 @@ module MinosModeration
 
     # Whether a key must not be replaced (R7): texts left under it, no withdrawal of them
     # was confirmed, and only this key can withdraw them. A key the gateway itself said it
-    # does not know (`401 brak_klucza` to that withdrawal) is not locked, unless a text left
-    # under it after that answer. Nothing relayed, nothing locked: a revoked key never
+    # does not know is not locked from the first `401 brak_klucza` to that withdrawal on,
+    # whatever other answer came after it (a forum whose key was revoked enters a new one at
+    # once, and the withdrawal goes on to its end), unless a text left under it since the LAST
+    # such answer: the next one frees it again. Nothing relayed, nothing locked: a revoked key never
     # locks the field by itself.
     #
     # @param key_fp [String] the current key's fingerprint.
@@ -262,7 +302,9 @@ module MinosModeration
       return false unless marker
 
       withdrawal = get("#{WITHDRAWAL}#{key_fp}")
-      !(hopeless?(withdrawal) && marker["at"].to_i <= withdrawal["refused_at"].to_i)
+      return true unless withdrawal && withdrawal["open"] == true
+
+      marker["at"].to_i > withdrawal["unknown_at"].to_i
     end
 
     # @param withdrawal [Hash{String => Object}, nil] a withdrawal row.
@@ -291,6 +333,11 @@ module MinosModeration
     # @return [void]
     def self.record_text_lost(now)
       set(TEXT_LOST, { "at" => now })
+    end
+
+    # @return [void]
+    def self.record_withdrawal_ended(now)
+      set(WITHDRAWAL_ENDED, { "at" => now })
     end
 
     # @return [void]

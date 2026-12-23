@@ -14,7 +14,9 @@ the gateway delivers to a signed webhook. Part of Minos; its backlog item is
   deliveries, answer 2xx fast.
 - Ruby implements the verification (`lib/minos_moderation/signature.rb`) and tests it on
   the gateway's signature vector, copied byte for byte (`spec/fixtures/signature.json`).
-- Only the sent text and two spam signals leave the forum: never an e-mail, IP or user id.
+- Only the sent text and two spam signals leave the forum, and a report of a wrong verdict:
+  labels and numbers, with the text only while `minos_report_consent` is on. Never an
+  e-mail, IP or user id.
 - The shared plugin rules (F1…D2) are `docs/plugin-behaviour.md` in
   `minos-moderation/client-php`; a change to one rule is a decision for every plugin, not
   for this one. Their compliance table: `docs/development.md`.
@@ -26,7 +28,7 @@ the gateway delivers to a signed webhook. Part of Minos; its backlog item is
 - The oldest versions the plugin promises: Discourse `latest` (the plugin workflow's
   default core) and Ruby 3.3, tested in CI.
 - Two test tiers: `bundle exec rspec spec/lib spec/repo` runs anywhere; `spec/requests`,
-  `spec/jobs` and `spec/integration` need Discourse's plugin harness. What each file of
+  `spec/jobs`, `spec/integration` and `spec/system` (a browser) need Discourse's plugin harness. What each file of
   `lib/` may depend on: `lib/minos_moderation/CLAUDE.md`.
 - No real posts in tests: use the mock gateway from `minos-moderation/client-php`.
 - Never `git add -A` (a hook refuses it). Sessions open PRs; only the owner or the

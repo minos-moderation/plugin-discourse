@@ -267,6 +267,49 @@ RSpec.describe Jobs::MinosReports do
     end
   end
 
+  describe "a row changed behind the lock (R5)" do
+    # The lock lost (Redis restarted, the lock expired): another process writes right after
+    # the row was read, before it is written.
+    def meanwhile(key_name)
+      row = PluginStoreRow.find_by(plugin_name: MinosModeration::PLUGIN_NAME, key: key_name)
+      PluginStore.stubs(:cast_value).with do
+        PluginStore.unstub(:cast_value)
+        yield(row)
+        true
+      end.returns(JSON.parse(row.value))
+    end
+
+    it "is not taken twice: the conditional write must change exactly one row" do
+      key_name = queue_report
+      meanwhile(key_name) do |row|
+        row.update_columns(value: JSON.parse(row.value).merge("started_at" => now, "attempts" => 1).to_json)
+      end
+      expect(MinosModeration::ReportSender.send(:claim, key_name, now) { true }).to be_nil
+      expect(store.get(key_name)).to include("attempts" => 1)
+    end
+
+    it "is not written back when it was deleted meanwhile" do
+      key_name = queue_report
+      meanwhile(key_name) { |row| row.destroy }
+      expect(store.update(key_name) { |row| row.merge("attempts" => 7) }).to be_nil
+      expect(store.get(key_name)).to be_nil
+    end
+  end
+
+  it "reads the plugin's switch before EACH report: switched off during the first, the second waits (R3)" do
+    queue_report(41)
+    waiting = queue_report(42)
+    stub_request(:post, report_url).to_return do
+      # In another process: this one's cache still says on.
+      SiteSetting.provider.save(:minos_enabled, "f", SiteSetting.types[:bool])
+      counted
+    end
+    run
+    expect(a_request(:post, report_url)).to have_been_made.once
+    expect(SiteSetting.minos_enabled).to eq(true)
+    expect(store.get(waiting)).to include("attempts" => 0, "started_at" => 0)
+  end
+
   describe "a key replaced during a run (R7)" do
     let(:other) { "wgb2b_klucz_inny_000000000000000000" }
 
@@ -428,6 +471,45 @@ RSpec.describe Jobs::MinosReports do
       expect(store.relayed).to be_empty
     end
 
+    it "is sent again after a report that ended without an answer after it, the consent on again or not" do
+      SiteSetting.minos_report_consent = true
+      queue_report(with_text: true)
+      withdrawal = "withdrawal:#{key_fp}"
+      stub_request(:post, report_url).to_return do
+        # The withdrawal overtook the request; the administrator then consents again.
+        store.withdraw(key_fp, now, keep_texts: true)
+        store.update(withdrawal) { |row| row.merge("open" => false, "closed_at" => Time.now.to_i) }
+        store.forget_relayed(key_fp, Time.now.to_i + 1000)
+        raise Net::ReadTimeout
+      end
+      MinosModeration::ReportSender.send(:send_reports, now)
+      expect(store.get(withdrawal)).to include("open" => true)
+      expect(store.relayed).to have_key(key_fp)
+    end
+
+    it "covers a text whose run was killed while its request was out: marked before it leaves" do
+      SiteSetting.minos_report_consent = true
+      queue_report(with_text: true)
+      stub_request(:post, report_url).to_return { raise Interrupt }
+      expect { MinosModeration::ReportSender.send(:send_reports, now) }.to raise_error(Interrupt)
+      expect(store.relayed).to have_key(key_fp)
+    end
+
+    it "follows a text that was sent and never answered (a text without an answer is relayed)" do
+      SiteSetting.minos_report_consent = true
+      queue_report(with_text: true)
+      stub_request(:post, report_url).to_timeout
+      run
+      expect(store.relayed).to have_key(key_fp)
+
+      SiteSetting.minos_report_consent = false
+      stub_request(:post, report_url).to_return(counted)
+      stub_request(:post, withdrawal_url).to_return(status: 200, body: { "wycofano" => true }.to_json)
+      run(now + 300)
+      expect(a_request(:post, withdrawal_url)).to have_been_made.once
+      expect(store.relayed).to be_empty
+    end
+
     it "is queued by the next run when the consent went off in the database without the event" do
       SiteSetting.minos_report_consent = true
       store.mark_relayed(key_fp, now - 60)
@@ -466,24 +548,194 @@ RSpec.describe Jobs::MinosReports do
 
       run(now + 29 * 86_400)
       expect(store.get(withdrawal)).not_to be_nil
+      # Asked once more after the 30 days, and refused the same way: that ends it.
+      MinosModeration::AdminAlert.expects(:withdrawal_ended).with(code: "brak_klucza").once
       run(now + 31 * 86_400)
+      expect(store.get(withdrawal)).not_to be_nil
+      run(now + 31 * 86_400 + 300)
       expect(store.get(withdrawal)).to be_nil
       expect(store.relayed).to be_empty
+      expect(MinosModeration::MinosConsentProblem.new.call.message).to include("bez potwierdzenia bramy")
     end
+
+    it "does not end while the gateway's last answer means that a 200 may still come (R6)" do
+      store.mark_relayed(key_fp, now - 60)
+      store.withdraw(key_fp, now)
+      stub_request(:post, withdrawal_url).to_return(refusal(401, "brak_klucza"))
+      run
+      stub_request(:post, withdrawal_url).to_return(refusal(503, "klucz_odtwarzany", 300))
+      run(now + 31 * 86_400)
+      run(now + 32 * 86_400)
+      expect(store.get("withdrawal:#{key_fp}")).to include("open" => true, "refused_at" => now)
+
+      stub_request(:post, withdrawal_url).to_return(status: 200, body: { "wycofano" => true }.to_json)
+      run(now + 33 * 86_400)
+      expect(store.get("withdrawal:#{key_fp}")).to include("open" => false)
+    end
+
+    it "does not end on an old brak_klucza when the job stood still for the 30 days" do
+      store.mark_relayed(key_fp, now - 60)
+      store.withdraw(key_fp, now)
+      stub_request(:post, withdrawal_url).to_return(refusal(401, "brak_klucza"))
+      run
+      stub_request(:post, withdrawal_url).to_return(status: 200, body: { "wycofano" => true }.to_json)
+      run(now + 40 * 86_400)
+      expect(store.get("withdrawal:#{key_fp}")).to include("open" => false)
+      expect(store.relayed).to be_empty
+    end
+
+    it "keeps the same withdrawal through the key store's 503s, and never touches the key (F11)" do
+      store.mark_relayed(key_fp, now - 60)
+      store.withdraw(key_fp, now)
+      answers = [
+        refusal(503, "magazyn_niedostepny", 30),
+        refusal(503, "klucz_odtwarzany", 300),
+        refusal(503, "magazyn_kluczy_nieuzgodniony", 300),
+        { status: 200, body: { "wycofano" => true }.to_json },
+      ]
+      stub_request(:post, withdrawal_url).with(headers: { "X-Gateway-Key" => key }).to_return(*answers)
+      4.times { |turn| run(now + turn * 600) }
+      expect(store.get("withdrawal:#{key_fp}")).to include("open" => false, "refused_at" => 0)
+      expect(SiteSetting.minos_api_key).to eq(key)
+    end
+
+    describe "whose key the forum replaced outside the settings page" do
+      let(:other) { "wgb2b_klucz_inny_000000000000000000" }
+      let(:other_fp) { MinosModeration::Reports.fingerprint(other) }
+
+      def key_elsewhere(value)
+        SiteSetting.provider.save(:minos_api_key, value, SiteSetting.types[:string])
+      end
+
+      it "is queued with the consent on, goes only under the old key, and keeps waiting texts" do
+        SiteSetting.minos_report_consent = true
+        store.mark_relayed(key_fp, now - 60)
+        key_elsewhere(other)
+        waiting = queue_report(with_text: true, at: now)
+        SiteSetting.minos_enabled = false
+        headers = []
+        stub_request(:post, withdrawal_url).to_return do |request|
+          headers << request.headers["X-Gateway-Key"]
+          { status: 200, body: { "wycofano" => true }.to_json }
+        end
+
+        run
+        expect(store.get("withdrawal:#{key_fp}")).to include(
+          "open" => true,
+          "blocked" => "other_key",
+          "replaced_at" => now,
+        )
+        expect(store.get(waiting)["text"]).to eq(text)
+        # The new key's own withdrawal is confirmed: the old one's stays.
+        store.withdraw(other_fp, now, keep_texts: true)
+        run(now + 300)
+        expect(headers).to eq([other])
+        expect(store.get("withdrawal:#{key_fp}")).to include("open" => true)
+
+        key_elsewhere(key)
+        run(now + 600)
+        expect(headers).to eq([other, key])
+        expect(store.get("withdrawal:#{key_fp}")).to include("open" => false)
+      end
+
+      it "counts the 30 days anew when the key was back in between" do
+        store.mark_relayed(key_fp, now - 60)
+        stub_request(:post, withdrawal_url).to_return(refusal(503, "klucz_odtwarzany", 300))
+        key_elsewhere("")
+        run
+        key_elsewhere(key)
+        run(now + 86_400)
+        expect(store.get("withdrawal:#{key_fp}")).to include("blocked" => nil, "replaced_at" => 0)
+
+        key_elsewhere("")
+        run(now + (20 * 86_400))
+        run(now + (31 * 86_400))
+        expect(store.get("withdrawal:#{key_fp}")).to include("open" => true, "replaced_at" => now + (20 * 86_400))
+      end
+
+      it "ends unconfirmed, loudly, 30 days after the key was found gone" do
+        store.mark_relayed(key_fp, now - 60)
+        key_elsewhere("")
+        run
+        run(now + 30 * 86_400)
+        expect(store.get("withdrawal:#{key_fp}")).to include("open" => true, "blocked" => "no_key")
+
+        MinosModeration::AdminAlert.expects(:withdrawal_ended).once
+        logged = []
+        Rails.logger.stubs(:warn).with { |line| logged << line }
+        run(now + 30 * 86_400 + 1)
+        expect(store.get("withdrawal:#{key_fp}")).to be_nil
+        expect(store.relayed).to be_empty
+        expect(logged.join).to include("without the gateway's confirmation")
+        expect(MinosModeration::MinosConsentProblem.new.call.message).to include("bez potwierdzenia bramy")
+        run(now + 31 * 86_400)
+        expect(store.get("withdrawal:#{key_fp}")).to be_nil
+      end
+    end
+
+    describe "that cannot be sent at all" do
+      before do
+        store.mark_relayed(key_fp, now - 60)
+        store.withdraw(key_fp, now)
+      end
+
+      def loud(block)
+        MinosModeration::AdminAlert.expects(:withdrawal_blocked).with(block).at_least_once
+        logged = []
+        Rails.logger.stubs(:warn).with { |line| logged << line }
+        run
+        run(now + 300)
+        expect(a_request(:post, withdrawal_url)).not_to have_been_made
+        # Once for the state, not every five minutes; and nothing of the key.
+        expect(logged.grep(/cannot be sent \(#{block}\)/).size).to eq(1)
+        expect(logged.join).not_to include(key, key_fp)
+      end
+
+      it "says so when the gateway's address is unusable, and sends it once that is mended" do
+        SiteSetting.minos_gateway_url = "http://gateway.wergiliusz.app"
+        loud("address")
+        expect(MinosModeration::MinosConsentProblem.new.call.message).to include("minos_gateway_url")
+
+        SiteSetting.minos_gateway_url = "https://gateway.wergiliusz.app"
+        stub_request(:post, withdrawal_url).to_return(status: 200, body: { "wycofano" => true }.to_json)
+        run(now + 600)
+        expect(store.get("withdrawal:#{key_fp}")).to include("open" => false, "blocked" => nil)
+      end
+
+      it "says so when the forum has no key, or another one" do
+        SiteSetting.provider.save(:minos_api_key, "", SiteSetting.types[:string])
+        loud("no_key")
+        SiteSetting.provider.save(:minos_api_key, "wgb2b_inny", SiteSetting.types[:string])
+        MinosModeration::AdminAlert.expects(:withdrawal_blocked).with("other_key").at_least_once
+        run(now + 600)
+        expect(store.get("withdrawal:#{key_fp}")).to include("blocked" => "other_key", "replaced_at" => now)
+      end
+    end
+
     describe "with nothing relayed under its key" do
       let(:old_fp) { MinosModeration::Reports.fingerprint("wgb2b_klucz_stary_00000000000000000") }
 
-      it "is not queued when the consent goes off: the review holds nothing" do
+      it "still goes under the forum's key: a restored database may have lost the record (R7)" do
+        SiteSetting.minos_enabled = false
+        stub_request(:post, withdrawal_url).to_return(status: 200, body: { "wycofano" => true }.to_json)
+        SiteSetting.minos_report_consent = true
+        SiteSetting.minos_report_consent = false
+        run
+        expect(a_request(:post, withdrawal_url).with(body: { "wszystkie" => true }.to_json)).to have_been_made.once
+
+        consent_elsewhere(true)
+        run(now + 300)
+        consent_elsewhere(false)
+        run(now + 600)
+        expect(a_request(:post, withdrawal_url)).to have_been_made.twice
+        expect(MinosModeration::MinosConsentProblem.new.call).to be_nil
+      end
+
+      it "is not queued without a key" do
+        SiteSetting.minos_api_key = ""
         SiteSetting.minos_report_consent = true
         SiteSetting.minos_report_consent = false
         expect(store.rows(MinosModeration::ReportStore::WITHDRAWAL)).to be_empty
-
-        consent_elsewhere(true)
-        run
-        consent_elsewhere(false)
-        run(now + 300)
-        expect(store.rows(MinosModeration::ReportStore::WITHDRAWAL)).to be_empty
-        expect(a_request(:post, withdrawal_url)).not_to have_been_made
       end
 
       it "is dropped, not kept for good, when it waits for a key no longer in the settings" do
@@ -494,13 +746,17 @@ RSpec.describe Jobs::MinosReports do
         expect(store.get("withdrawal:#{old_fp}")).to be_nil
       end
 
-      it "is dropped, not retried hourly for good, after a refusal under the current key" do
+      it "is kept and told while its key is the forum's, and ends with that key" do
         store.withdraw(key_fp, now)
         stub_request(:post, withdrawal_url).to_return(refusal(403, "nie_ta_powierzchnia"))
-        MinosModeration::ReportSender.send(:send_withdrawals, now)
-        expect(store.get("withdrawal:#{key_fp}")).to include("open" => true, "http" => 403)
-
+        run
         run(now + 3600)
+        expect(store.get("withdrawal:#{key_fp}")).to include("open" => true, "http" => 403)
+        expect(MinosModeration::MinosConsentProblem.new.call.message).to include("403")
+
+        # Nothing is recorded as relayed, so the administrator may replace the key.
+        SiteSetting.minos_api_key = "wgb2b_klucz_inny_000000000000000000"
+        run(now + 7200)
         expect(store.get("withdrawal:#{key_fp}")).to be_nil
         expect(MinosModeration::MinosConsentProblem.new.call).to be_nil
       end
@@ -540,6 +796,15 @@ RSpec.describe Jobs::MinosReports do
       run
     end
 
+    it "is preceded by a line in the log for the first failure, also with no answer at all" do
+      logged = []
+      Rails.logger.stubs(:warn).with { |line| logged << line }
+      stub_request(:post, withdrawal_url).to_timeout
+      run
+      run(now + 600)
+      expect(logged.grep(/withdrawal of consent not confirmed/).size).to eq(1)
+    end
+
     it "goes once the withdrawal has waited an hour, not before" do
       calls = []
       GroupMessage.stubs(:create).with { |*args| calls << args }
@@ -572,6 +837,21 @@ RSpec.describe Jobs::MinosReports do
     end
   end
 
+  it "sends each of its messages to the administrators, in Polish, without the key" do
+    sent = []
+    GroupMessage.stubs(:create).with { |*args| sent << args }
+    MinosModeration::ReportSender::BLOCKS.each { |block| MinosModeration::AdminAlert.withdrawal_blocked(block) }
+    MinosModeration::AdminAlert.withdrawal_ended(code: nil)
+    expect(sent.map { |args| args[1] }.uniq).to eq(%i[minos_withdrawal_blocked minos_withdrawal_ended])
+    sent.each do |group, type, opts|
+      expect(group).to eq(Group[:admins].name)
+      expect(opts[:limit_once_per]).to eq(86_400)
+      body = I18n.t("system_messages.#{type}.text_body_template", base_url: "", **opts[:message_params])
+      expect(body).to include("operatora usługi Minos")
+      expect(body).not_to match(/%\{|translation missing/i)
+    end
+  end
+
   describe "the key field (R7)" do
     let(:other) { "wgb2b_klucz_inny_000000000000000000" }
 
@@ -600,9 +880,63 @@ RSpec.describe Jobs::MinosReports do
       store.withdraw(key_fp, now)
       stub_request(:post, withdrawal_url).to_return(refusal(401, "brak_klucza"))
       run
+      # A later answer of another kind does not lock it again: the first refusal was enough.
+      stub_request(:post, withdrawal_url).to_return(refusal(503, "klucz_odtwarzany", 300))
+      run(now + 3600)
+      expect(store.get("withdrawal:#{key_fp}")).to include("http" => 503, "refused_at" => now)
+
+      store.mark_relayed(key_fp, now + 1)
+      expect { SiteSetting.minos_api_key = other }.to raise_error(Discourse::InvalidParameters)
+      store.forget_relayed(key_fp, now + 2)
+      store.mark_relayed(key_fp, now - 60)
       SiteSetting.minos_api_key = other
       expect(SiteSetting.minos_api_key).to eq(other)
+      # And the old key's withdrawal goes on, to its end.
+      run(now + 7200)
+      expect(store.get("withdrawal:#{key_fp}")).to include("open" => true, "blocked" => "other_key")
     end
+  end
+
+  it "frees a revoked key at the next 401 brak_klucza after a consent switched on once more (R7)" do
+    other = "wgb2b_klucz_inny_000000000000000000"
+    stub_request(:post, withdrawal_url).to_return(refusal(401, "brak_klucza"))
+    stub_request(:post, report_url).to_return(refusal(401, "brak_klucza"))
+    store.mark_relayed(key_fp, now - 60)
+    SiteSetting.minos_report_consent = true
+    SiteSetting.minos_report_consent = false
+    run
+    expect(store.key_locked?(key_fp)).to eq(false)
+
+    # Later, the consent on again and one more text, refused as well.
+    freeze_time(Time.at(now + 7200))
+    SiteSetting.minos_report_consent = true
+    queue_report(43, with_text: true, at: now + 7200)
+    MinosModeration::ReportSender.send(:send_reports, now + 7200)
+    expect(store.key_locked?(key_fp)).to eq(true)
+
+    freeze_time(Time.at(now + 7300))
+    SiteSetting.minos_report_consent = false
+    run(now + 7300)
+    expect(store.key_locked?(key_fp)).to eq(false)
+
+    # Another answer in between does not lock it again.
+    stub_request(:post, withdrawal_url).to_return(refusal(503, "klucz_odtwarzany", 300))
+    freeze_time(Time.at(now + 11_000))
+    run(now + 11_000)
+    expect(store.get("withdrawal:#{key_fp}")).to include("open" => true, "http" => 503, "refused_at" => now)
+    expect(store.key_locked?(key_fp)).to eq(false)
+
+    # The 30 days count from the first refusal, and their end covers the later text too.
+    stub_request(:post, withdrawal_url).to_return(refusal(401, "brak_klucza"))
+    [31 * 86_400, (31 * 86_400) + 300].each do |later|
+      freeze_time(Time.at(now + later))
+      run(now + later)
+    end
+    expect(store.rows(MinosModeration::ReportStore::WITHDRAWAL)).to be_empty
+    expect(store.relayed).to be_empty
+
+    SiteSetting.minos_api_key = other
+    expect(SiteSetting.minos_api_key).to eq(other)
   end
 
   describe "a multisite forum" do

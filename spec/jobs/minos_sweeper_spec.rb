@@ -143,6 +143,91 @@ RSpec.describe Jobs::MinosSweeper do
     expect(entry).to be_present
   end
 
+  # Shared plugin rule F6. `Store.each_entry` goes by the rows' primary key, so the order in
+  # which the entries are written is the order of the pass; the guard below checks it.
+  describe "with an entry whose handling fails" do
+    let(:secret) { "sekret-testowy-przemiatacza" }
+    let(:key) { "wgb2b_klucz_testowy_0000000000000000" }
+    let(:message) { "tekst wyjątku, który może cytować post" }
+    let(:late) do
+      { "status" => "submitted", "queued_at" => now, "submitted_at" => now - timeout - 1 }
+    end
+
+    before do
+      SiteSetting.minos_api_key = key
+      SiteSetting.minos_webhook_secret = secret
+    end
+
+    # @return [Array<Integer>] the ids of a post past its time-out, a due retry and an old
+    #   finished entry, written in this order.
+    def healthy
+      timed_out, due, old = Array.new(3) { Fabricate(:reviewable_queued_post).id }
+      MinosModeration::Store.set(timed_out, late)
+      MinosModeration::Store.set(due, "status" => "queued", "queued_at" => now, "retry_at" => now - 1)
+      MinosModeration::Store.set(old, "status" => "done", "handled_at" => now - (31 * 24 * 3600))
+      [timed_out, due, old]
+    end
+
+    { "before" => true, "after" => false }.each do |place, first|
+      it "still handles every other entry, the broken one #{place} them, and logs one line" do
+        store(late) if first
+        timed_out, due, old = healthy
+        store(late) unless first
+
+        visited = []
+        allow(MinosModeration::Decision).to receive(:for_entry).and_wrap_original do |original, held, **named|
+          visited << held
+          original.call(held, **named)
+        end
+        broken = 0
+        allow(MinosModeration::VerdictApplier).to receive(:new).and_wrap_original do |original, id|
+          original.call(id).tap do |applier|
+            next if id != reviewable.id
+
+            allow(applier).to receive(:apply_failure) do
+              broken += 1
+              raise ArgumentError, message
+            end
+          end
+        end
+        logged = []
+        allow(Rails.logger).to receive(:warn) { |line| logged << line.to_s }
+
+        expect_enqueued_with(job: :minos_submit, args: { reviewable_id: due }) { sweep }
+
+        # The broken entry was reached, at the end of the pass this example is about.
+        expect(broken).to eq(1)
+        expect(visited.size).to eq(4)
+        expect(visited[first ? 0 : -1]).to eq(late)
+
+        expect(MinosModeration::Store.get(timed_out)).to include("status" => "done", "reason" => "timeout")
+        expect(MinosModeration::Store.get(old)).to be_nil
+        expect(entry).to eq(late)
+
+        lines = logged.grep(/sweeping reviewable/)
+        expect(lines.size).to eq(1)
+        expect(lines.first).to include("reviewable #{reviewable.id} ", "ArgumentError")
+        [message, key, secret, reviewable.payload["raw"]].each do |value|
+          expect(logged.join("\n")).not_to include(value)
+        end
+      end
+    end
+
+    it "still deletes what is due while the plugin is disabled (A8)" do
+      SiteSetting.minos_enabled = false
+      store("status" => "done", "handled_at" => now - (31 * 24 * 3600))
+      _timed_out, _due, old = healthy
+      allow(MinosModeration::Store).to receive(:remove).and_wrap_original do |original, id|
+        raise ArgumentError, message if id == reviewable.id
+
+        original.call(id)
+      end
+      sweep
+      expect(MinosModeration::Store.get(old)).to be_nil
+      expect(entry).to be_present
+    end
+  end
+
   it "gives an entry it does not understand the failure mode" do
     store("status" => "nieznany")
     sweep
