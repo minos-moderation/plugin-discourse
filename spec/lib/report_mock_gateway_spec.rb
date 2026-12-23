@@ -18,10 +18,8 @@ end
 # takes it back from there, and the mock's refusals read as the contract says. No post:
 # invented texts only.
 #
-# The report routes came with client-php 0.3.0. CI's checkout is pinned to v0.2.0 until the
-# pin moves (`.github/workflows/tests.yml`); on such a checkout the routes are not there,
-# and the one example that runs then checks that the compliance table still says R1-R7
-# wait for that move. Needs MINOS_CLIENT_PHP and `php`, as `mock_gateway_spec.rb`.
+# The report routes came with client-php 0.3.0, the version CI checks out: a checkout without
+# them is refused, not skipped. Needs MINOS_CLIENT_PHP and `php`, as `mock_gateway_spec.rb`.
 RSpec.describe "The plugin's reports against the mock gateway" do
   def self.client_php
     ENV.fetch("MINOS_CLIENT_PHP", "")
@@ -201,16 +199,10 @@ RSpec.describe "The plugin's reports against the mock gateway" do
       FileUtils.remove_entry(data) if data
     end
   else
-    it "waits for a client-php checkout with the report routes, and the compliance table says so" do
-      if client_php_required?
-        docs = File.read(File.expand_path("../../docs/development.md", __dir__), encoding: "UTF-8")
-        waiting = docs[/^## Shared plugin rules after the pinned version\n(.*?)(?=^## )/m, 1].to_s
-        %w[R1 R2 R3 R4 R5 R6 R7].each do |rule|
-          expect(waiting).to match(/^\| `#{rule}` \|/), "#{rule} has no waiting row"
-        end
-      else
-        skip "MINOS_CLIENT_PHP is not set: no mock gateway to run"
-      end
+    it "needs a client-php checkout with the report routes (0.3.0 or newer)" do
+      raise "this client-php checkout has no report routes: 0.3.0 or newer is needed" if client_php_required?
+
+      skip "MINOS_CLIENT_PHP is not set: no mock gateway to run"
     end
 
     def client_php_required?

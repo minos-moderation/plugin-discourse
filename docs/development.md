@@ -405,14 +405,15 @@ What differs from the rules, and why:
 - **"Revise" (`revise_and_reject_post`)** counts as `zablokowane`, as any rejection.
 - **A Discourse without `acting_user`** on `:reviewable_transitioned_to` reports nothing
   from the review queue.
-- **Rows after the pin**: R1-R7's compliance rows wait in "Shared plugin rules after the
-  pinned version" until CI's client-php checkout moves to `v0.3.0` (a workflow change).
+- **The rules after the pin**: client-php's `main` extends R3, R5, R6, R7, F11 and D1 after
+  `v0.3.0` (its PR 26, not released yet). The code follows the extended wording already, and
+  the rows say where they do; CI checks identifiers and names against the pinned tag.
 
 ## Shared plugin rules: compliance
 
 The rules every Minos plugin shares are `docs/plugin-behaviour.md` in
 `minos-moderation/client-php` (shared plugin rule D1); this plugin follows the version at
-the commit CI checks out (`.github/workflows/tests.yml`, e5df7d6, v0.2.0). A change to one
+the commit CI checks out (`.github/workflows/tests.yml`, 37d6fad, v0.3.0). A change to one
 rule is a decision for every plugin, made there first. The table maps each identifier, with
 its short name copied from the file's index, to the code and the test that implement it
 here, or to `odstępstwo: …` (a deviation) with the issue that closes it; a rule the
@@ -436,6 +437,8 @@ and S8b.
 | `F7` | no text to assess (a title alone, only an image, a video, an attachment or a link without a label, an image's `alt` notwithstanding), or a failed extraction: the failure mode; a bare URL the reader sees, and visible punctuation, are text | `Text.own_text?`, `Text::OWN_MARKUP`, `Text::NOT_TEXT`, `Text::EMPTY_BLOCKS` (only syntax that shows no character), `Submission#run` (`no_text`); `spec/lib/text_spec.rb` "a post with no text of its own", "a post of punctuation alone", `spec/fixtures/no_text.json`, `spec/lib/mock_gateway_spec.rb`, `spec/integration/text_reader_view_spec.rb`; a failed extraction (any exception) → `Submission#extract`, the failure mode at once (`extraction_failed`), the error's class alone in the log; `spec/jobs/minos_submit_spec.rb` "applies the failure mode at once when the text cannot be read" |
 | `F8` | switched on without a usable configuration: the failure mode; a fresh install is off | `minos_enabled` off by default; no key, no webhook secret or an unusable address → `Submission#run` applies `config` at once, without a request; `SetupNotice` on every page of the admin panel (`minos_setup_notice` of the current user, administrators only) and `MinosGatewayProblem` on the dashboard; `spec/jobs/minos_submit_spec.rb` "applies the failure mode at once when the key is missing", "… when the webhook secret is missing", `spec/requests/setup_notice_spec.rb`, `spec/system/setup_notice_spec.rb` "is on every page of the panel while the key is missing, and goes once it is there" |
 | `F9` | switched on again: what waited is re-sent with a fresh time-out | `Resume` (the switch heard through `DiscourseEvent.on`, the mark `Store.switched_off`, `Jobs::MinosResume`; first thing in `Sweep.run` and, for its own post, in `Submission#run`), `Decision.resumed`; `spec/jobs/minos_resume_spec.rb` "sends a post past its time-out again as the next attempt, and decides nothing", "does not send a post a moderator decided while the plugin was off", "applies a verdict received before the switch-off, with a fresh day to do it", `spec/lib/decision_spec.rb` "what starts again when the plugin is switched on again" |
+| `F10` | the receiver answers `2xx` only for a stored verdict; a platform page in its place must be a non-`2xx` | `WebhooksController#receive` answers `200` only after `Receiver.accept` returns: the verdict is written into the entry under `Store.lock` (`received`, or `support_due` for the signal after a person's decision) before `Jobs::MinosApplyVerdict` is enqueued; otherwise there is nothing to store (an id that is not the plugin's, no entry, a repeat, an earlier attempt with another text, a post a person decided without `wsparcie`). Nothing in the action rescues, so a failed write, lock or enqueue raises and is no `2xx`; `Store.set` raises when `PluginStore.set` reports a row it did not save (`false`, not an exception); a stored verdict whose job was lost is applied by the sweeper (`Decision.for_entry` → `:reapply`). While the forum is read-only, Discourse's `block_if_readonly_mode` answers `503` to the POST before the action runs. `spec/requests/webhooks_controller_spec.rb` "takes a signed verdict, answers 200 and leaves the work to a job", "drops a repeated delivery with 200, and applies the verdict once", "while the forum is read-only" ("refuses a delivery with 503, which the gateway retries, and stores nothing", "takes the same delivery once the forum can write again"); `spec/jobs/minos_sweeper_spec.rb` "applies again a verdict whose job was lost"; a store that does not save: `spec/lib/store_spec.rb` "raises when PluginStore did not save the entry" (a stand-in `PluginStore`), `spec/requests/webhooks_controller_spec.rb` "answers 500, not 2xx, when the verdict could not be saved" (`PluginStoreRow#save` answering `false`) |
+| `F11` | a `503` never invalidates the key: the key store's three are transient, the post stays pending, the same key is tried again after `ponow_za_s` | no new behaviour: `Scores.classify` reads every `503` as `:retry` with the body's `ponow_za_s` (the `Retry-After` header carries the same number and is not read), `Submission#retry_later` keeps the post queued, pauses every post and logs the status, the `kod` and the wait; only another status reaches `Submission#refused` (`Store.record_problem`, the dashboard), and nothing writes `minos_api_key`. F5a and F5c apply as for any `503`; reports and withdrawals read them the same way (`Reports`: sent again, the withdrawal's 30 days do not begin); `spec/lib/scores_spec.rb` "retries the key store's 503s after ponow_za_s, never as a refused key (F11)", `spec/jobs/minos_submit_spec.rb` "the key store's 503s (shared plugin rule F11)", `spec/jobs/minos_reports_spec.rb` "keeps the same withdrawal through the key store's 503s, and never touches the key (F11)" |
 | `S1` | `tekst` is what the reader sees, `title`/`alt` included; nothing hidden is added | `Text.for_submission` ("What `tekst` is" above); `spec/fixtures/reader_view.json` in `spec/lib/text_spec.rb` and `spec/integration/text_reader_view_spec.rb` (`PrettyText.cook`). Odstępstwo (three cases): (1) a Markdown link `[Y](X)` is sent as `Y X` — its address (and a reference link's label) follows the word (`Text::LINK_PARTS`, pinned by `reader_view.json`, e.g. "a definition with its address on the next line"), while the reader sees `Y` alone; the rule says a link's `href` is never sent, and since 2026-11-05 that a labelled link is sent as its label alone. An HTML `<a href>` is sent as its label. (2) A BBCode image next to other text, `Zdanie [img]https://img.example.net/y.png[/img] dalej`, is sent with its address as written (the full reduction in `Text::BBCODE_IMAGE`'s comment: "the full reduction sends it, as written"), while the reader sees an image and the rule says an image's address is never sent (S1 of 2026-11-05). (3) A BBCode link with an address next to other words on its line, `Zobacz [url=https://e.example/a]tutaj[/url] koniecznie`, is sent as written, its `href` too: `Text.inline_bbcode` pairs no tag that holds a bare link's characters, while Discourse's `bbcode-inline` rule shows the reader the label `tutaj` alone (`reader_view.json` "a BBCode link next to other words is sent as written, its address too"; alone on its line the link is sent as its label). Cases (2) and (3) are checked against `PrettyText.cook` in `spec/integration/text_reader_view_spec.rb` "shows no address of … next to other words". Found in the S11f check and the whole-project review; tracked in minos-moderation/minos#136 |
 | `S2` | links, domains, first post; never account data | `Scores.request_body` (`META_KEYS`), `Submission#link_domains`; `spec/lib/scores_spec.rb` "never carries an author's e-mail, IP address or id", `spec/jobs/minos_submit_spec.rb` "sends the text, the profile and two signals with the key, and nothing about the author". Odstępstwo against the 2026-11-05 wording (an image's address is not a link): `Text.link_count` and `Text.link_hosts` (`Text::LINK`, every `http(s)://` address in the raw text) count an image's address in `meta.links` and list its host in `meta.link_domains` — a Markdown image, `[img]` and `<img src>` alike (`spec/lib/text_spec.rb` "lists the hosts of links and images, once each, …" pins it). Found in the S11f check; tracked in minos-moderation/minos#136 |
 | `S3` | an edit of a waiting post is `<id>.<n>`; an older revision's verdict is ignored | `Scores.item_id` (`discourse:<review item>.<attempt>`: the post does not exist while it waits), `Decision.verdict_for_entry?`, `VerdictApplier#changed_since_sent?`; `spec/requests/webhooks_controller_spec.rb` "drops a verdict for an earlier attempt". Odstępstwo, accepted by the owner and named under S3 in client-php's file since 2026-11-05: an edit in the queue (only staff can make one) is not sent again: the verdict is not applied (`edited`) and a moderator decides (minos-moderation/minos#116) |
@@ -457,32 +460,9 @@ and S8b.
 | `A6` | a late verdict also applies to a post the failure mode held | `Decision.held_after_timeout?`, `Receiver.accept`; `spec/jobs/minos_apply_verdict_spec.rb` "a verdict for a post the failure mode held after its time-out", `spec/requests/webhooks_controller_spec.rb` |
 | `A7` | `wsparcie` is an active signal for moderators, also after a person's decision, never an automatic removal | `VerdictApplier#signal_support` (a `notify_moderators` flag), `Decision` (never `reject` or `hide` with `wsparcie`); after a person's decision `Decision.late_support?`, `Receiver.accept`, `VerdictApplier#support_after` (a flag on a post a moderator approved, the note "po decyzji moderatora" on a rejected or queue-edited one; a deleted or hidden post cannot carry a flag, the note is its signal); `spec/jobs/minos_apply_verdict_spec.rb` "wsparcie on a published post", "still flags a post a moderator edited", `spec/requests/webhooks_controller_spec.rb` "a verdict with wsparcie after a moderator's decision", `spec/lib/decision_spec.rb` "wsparcie over every combination", "a support signal for a post decided before its verdict" |
 | `A8` | the plugin's own data (the original, the verdicts) is kept 30 days; the platform's records follow the forum's rules | `Decision::PURGE_AFTER_S`, `Decision.for_retention`, `Sweep` (`purge`; `Sweep.retain` also while disabled, which drops a verdict's `ocenzurowany` once it waited over a day); the original only in Discourse's records, for staff (`PostRevisor#revise!(…, hidden: true)`); README "Co wtyczka przechowuje i jak długo"; `spec/jobs/minos_sweeper_spec.rb` "forgets a finished entry after thirty days", "while the plugin is disabled, its own retention", `spec/lib/decision_spec.rb` "what the plugin's retention needs of an entry, whatever the switch", `spec/jobs/minos_apply_verdict_spec.rb` "keeps the original in a revision staff can see and readers cannot" |
-| `P1` | the archive carries no lock file, tests or mock, and pins the client | n/d: Discourse installs the plugin from its git repository, with no archive, and the plugin runs no client-php code |
-| `D1` | this file is the one source; `CLAUDE.md` points at it, `docs/development.md` maps it | `CLAUDE.md` (one line), this table; `spec/lib/compliance_table_spec.rb` |
-| `D2` | shared compliance scenarios in `scenarios/` | odstępstwo: client-php has no scenarios yet (minos-moderation/minos#44, step 5) |
-
-## Shared plugin rules after the pinned version
-
-client-php's `main` (fac42538: its PR #11 of 2026-11-05) adds `F10` and extends `F7`,
-`S1`, `S2`, `S3`, `A2e`, `A7` and `D1` after `v0.2.0`, and `v0.3.0` adds `F11` and `R1` to
-`R7`. The table above follows `v0.2.0`, the version CI checks out, and
-`spec/lib/compliance_table_spec.rb` fails on a row for a rule that version does not have;
-so a new rule's row waits here, in the table's format, and moves into the table when the
-checkout moves to a tag that carries the rule. The extended rows are in the table already,
-read against the new wording. `R1` to `R7` (reports of wrong verdicts and the consent, see
-"Reports of wrong verdicts and the consent") are implemented; their rows wait here. Their
-deviations say "issue: pending owner": the owner decides whether each gets an issue, and a
-row moved into the table above needs one (`spec/lib/compliance_table_spec.rb`).
-`F3`'s extension (a withdrawal of consent is sent while the plugin is off) is met by
-`Jobs::MinosReports`; its row above still reads `v0.2.0`'s wording.
-
-| Id | In short (client-php's index on `main`) | Discourse: code and test, or deviation |
-|---|---|---|
-| `F10` | the receiver answers `2xx` only for a stored verdict; a platform page in its place must be a non-`2xx` | `WebhooksController#receive` answers `200` only after `Receiver.accept` returns: the verdict is written into the entry under `Store.lock` (`received`, or `support_due` for the signal after a person's decision) before `Jobs::MinosApplyVerdict` is enqueued; otherwise there is nothing to store (an id that is not the plugin's, no entry, a repeat, an earlier attempt with another text, a post a person decided without `wsparcie`). Nothing in the action rescues, so a failed write, lock or enqueue raises and is no `2xx`; `Store.set` raises when `PluginStore.set` reports a row it did not save (`false`, not an exception); a stored verdict whose job was lost is applied by the sweeper (`Decision.for_entry` → `:reapply`). While the forum is read-only, Discourse's `block_if_readonly_mode` answers `503` to the POST before the action runs. `spec/requests/webhooks_controller_spec.rb` "takes a signed verdict, answers 200 and leaves the work to a job", "drops a repeated delivery with 200, and applies the verdict once", "while the forum is read-only" ("refuses a delivery with 503, which the gateway retries, and stores nothing", "takes the same delivery once the forum can write again"); `spec/jobs/minos_sweeper_spec.rb` "applies again a verdict whose job was lost"; a store that does not save: `spec/lib/store_spec.rb` "raises when PluginStore did not save the entry" (a stand-in `PluginStore`), `spec/requests/webhooks_controller_spec.rb` "answers 500, not 2xx, when the verdict could not be saved" (`PluginStoreRow#save` answering `false`) |
-| `F11` | a `503` never invalidates the key: the key store's three are transient, the post stays pending, the same key is tried again after `ponow_za_s` | no new behaviour: `Scores.classify` reads every `503` as `:retry` with the body's `ponow_za_s` (the `Retry-After` header carries the same number and is not read), `Submission#retry_later` keeps the post queued, pauses every post and logs the status, the `kod` and the wait; only another status reaches `Submission#refused` (`Store.record_problem`, the dashboard), and nothing writes `minos_api_key`. F5a and F5c apply as for any `503`; `spec/lib/scores_spec.rb` "retries the key store's 503s after ponow_za_s, never as a refused key (F11)", `spec/jobs/minos_submit_spec.rb` "the key store's 503s (shared plugin rule F11)" |
 | `R1` | a moderator's decision against a verdict is reported; nothing else is | `ModeratorDecision` (hooks in `plugin.rb`), `Reports.report_for`; a person who moderates the post, not its author, never the plugin's own actions; `spec/integration/moderator_decision_spec.rb` "restoring a post the gateway blocked", "hiding a post the gateway let through" (queue reject, delete, flag agreed with hide or delete, none for the author, a kept flag, a post assessed on its head, the plugin's own publication, a post without a verdict, while disabled), `spec/lib/reports_spec.rb` "what a moderator's decision reports" |
 | `R2` | what a report carries: the item id, `wersja`, the two labels, the profile | `Reports.report_for`/`report_body` (the first sorted `kategoria`, `null`s), the profile stored with the entry at submission (`Submission`); `spec/lib/reports_spec.rb` "reports restoring a blocked post with the gateway's labels and the item id it used", "the report's body", `spec/integration/moderator_decision_spec.rb` "queues one report with the item id, wersja, both labels and the profile", `spec/lib/report_mock_gateway_spec.rb` (the mock takes the body) |
-| `R3` | the text leaves only behind a consent setting that is off by default | `minos_report_consent` (default `false`, the description says what is sent and where), `ModeratorDecision.assessed_text` (digest, A1), `ReportSender.send_report` reads `Settings.consent_now?` (the settings' store) before EACH request, `Reports.text_allowed?`; `spec/integration/moderator_decision_spec.rb` "the text, only behind the consent", `spec/jobs/minos_reports_spec.rb` "does not go when the consent was switched off elsewhere after the decision", "is read again before EACH request", `spec/repo/settings_yml_spec.rb`, `spec/repo/locales_spec.rb` "says plainly what a report sends" |
+| `R3` | the text leaves only behind a consent setting that is off by default | `minos_report_consent` (default `false`, the description says what is sent and where), `ModeratorDecision.assessed_text` (digest, A1), `ReportSender.send_report` reads the row, `Settings.enabled_now?`, `Settings.consent_now?` and the key (the settings' store) before EACH request, `Reports.text_allowed?`; `spec/integration/moderator_decision_spec.rb` "the text, only behind the consent", `spec/jobs/minos_reports_spec.rb` "does not go when the consent was switched off elsewhere after the decision", "is read again before EACH request", "reads the plugin's switch before EACH report", `spec/repo/settings_yml_spec.rb`, `spec/repo/locales_spec.rb` "says plainly what a report sends" |
 | `R4` | `200` is final; `wylaczone` is no error; `odrzucone` is told to the operator; `502`, `429`, `503` are sent again | `Reports.classify_report`, `Reports.backoff`, `ReportSender` (`wait`, `report_counted`, `ReportStore.record_report_problem`/`record_text_lost`, `MinosConsentProblem`); `spec/lib/reports_spec.rb` "the answer to a report", `spec/jobs/minos_reports_spec.rb` "a report (R4)", "records a text the review refused for good", `spec/lib/report_mock_gateway_spec.rb` "reads the mock's refusals", "tells a text the review refused" |
 | `R5` | one report per moderator decision; a retry is not a second report | `ReportStore.record_decision` (the decision's label, reports numbered per decision), the retry keeps the same row; a row is taken by one conditional `UPDATE` that must change one row (`ReportStore.update`), and its age is read from the real clock; `spec/integration/moderator_decision_spec.rb` "one report per decision", "queues one report for a flag agreed with a deletion, heard twice", `spec/jobs/minos_reports_spec.rb` "keeps the SAME report after 502, 429 and 503", "is atomic: a run that overlaps another sends nothing that run has on its way", "a row changed behind the lock (R5)" |
 | `R6` | a withdrawal is kept and sent again until a `200`, also with the plugin off | `Consent` (`DiscourseEvent.on`, also while disabled), `ReportSender.watch_consent` (a consent off without the event, a relayed key with no withdrawal), `send_withdrawals` (waits for a text on its way, closed only on `"wycofano": true`), `ReportStore.withdraw` (texts deleted), `Reports.classify_withdrawal`; `ReportSender.note_blocked` and `AdminAlert` (what cannot be sent at all, or ended unconfirmed, is told in a message, the log and the dashboard). `401 brak_klucza`: ended by one that comes 30 days after the first, or 30 days after the key was found replaced outside the settings — the end the rule itself gives since client-php's PR 26, so no deviation. Odstępstwo: no withdrawal by `id`, the consent is taken back as a whole (README; minos-moderation/minos#191); `spec/jobs/minos_reports_spec.rb` "a withdrawal of consent (R6)", "a multisite forum", `spec/lib/report_mock_gateway_spec.rb` "takes every relayed text back" |
@@ -505,9 +485,8 @@ the request body and the reading of every answer, the text reduction and the mas
 every publish/hold decision (including a property over all combinations of verdict,
 setting and flags), the Claude Code rules and the locales.
 
-`spec/lib/report_mock_gateway_spec.rb` runs the report wire against client-php `v0.3.0`'s
-mock (its report routes and `relayed.json`); on a checkout without those routes it only
-checks that R1-R7 still wait in "Shared plugin rules after the pinned version".
+`spec/lib/report_mock_gateway_spec.rb` runs the report wire against the same mock (its report
+routes and `relayed.json`, in client-php since `v0.3.0`); an older checkout fails it.
 
 `spec/lib/mock_gateway_spec.rb` runs the wire code against the mock gateway over real
 HTTP. It needs a checkout of `minos-moderation/client-php` and `php` with ext-curl:
@@ -515,17 +494,13 @@ HTTP. It needs a checkout of `minos-moderation/client-php` and `php` with ext-cu
 ```bash
 git clone https://github.com/minos-moderation/client-php.git ../client-php
 MINOS_CLIENT_PHP=../client-php bundle exec rspec spec/lib/mock_gateway_spec.rb
-`spec/system` opens a browser and needs the compiled client code: `script/assemble_ember_build.rb`
-once, then `LOAD_PLUGINS=1 RAILS_ENV=test bin/rails runner "Plugin::JsManager.new.compile!"`
-after a change of `assets/`. In CI Discourse's workflow runs it as a job of its own.
-
 ```
 
 Without `MINOS_CLIENT_PHP` that group is skipped, and so is
 `spec/lib/compliance_table_spec.rb`, which reads client-php's `docs/plugin-behaviour.md`
 from the same checkout (see "Shared plugin rules: compliance"). CI's `standalone` job
-checks client-php out at a pinned commit of its main (`.github/workflows/tests.yml`,
-e5df7d6 at present), runs `composer install --no-dev` there, sets `MINOS_REQUIRE_MOCK_GATEWAY=1`, which turns
+checks client-php out at the commit of a pinned tag (`.github/workflows/tests.yml`,
+`v0.3.0`, 37d6fad, at present), runs `composer install --no-dev` there, sets `MINOS_REQUIRE_MOCK_GATEWAY=1`, which turns
 the skip into a failure, and then reads the JSON report: any pending example, or a
 mock-gateway example that did not pass, fails the job. The Discourse tier keeps the
 group pending: it runs inside Discourse's own test container through the reusable
@@ -539,6 +514,10 @@ plugin harness (`fab!`, `Fabricate`, `SiteSetting`, `stub_request`,
 ```bash
 LOAD_PLUGINS=1 bin/rspec plugins/minos-moderation/spec
 ```
+
+`spec/system` opens a browser and needs the compiled client code: `script/assemble_ember_build.rb`
+once, then `LOAD_PLUGINS=1 RAILS_ENV=test bin/rails runner "Plugin::JsManager.new.compile!"`
+after a change of `assets/`. In CI Discourse's workflow runs it as a job of its own.
 
 CI runs them through Discourse's reusable workflow
 (`discourse/.github/.github/workflows/discourse-plugin.yml`, pinned to the commit of its
@@ -785,10 +764,6 @@ Not verified:
   `plugin.rb` registers the problem check only when `register_problem_check` exists).
   `plugin.rb` sets no `required_version`; the promise is `latest`, tested in CI;
 - whether a problem check's message is re-rendered later from its stored details with
-- A missing address, key or secret, and an open withdrawal, are on every page of the admin
-  panel (`SetupNotice`) while the plugin is enabled: Discourse serves a disabled plugin no
-  client code, so then only the dashboard and the messages tell. The page's text is as of its
-  loading, or of the last change of a plugin setting.
   the same text (the details carry the finished Polish sentence, so it should be);
 - `NewPostManager` handlers after a development-mode code reload (the handler is added
   once, in `after_initialize`, like core's poll plugin does).
@@ -809,6 +784,10 @@ Not verified:
   author Discourse's standard "post hidden" message.
 - Every gateway delivery counts against Discourse's per-IP request limit; bursts get 429
   and rely on the gateway's retries (README, "Limit żądań").
+- A missing address, key or secret, and an open withdrawal, are on every page of the admin
+  panel (`SetupNotice`) while the plugin is enabled: Discourse serves a disabled plugin no
+  client code, so then only the dashboard and the messages tell. The page's text is as of its
+  loading, or of the last change of a plugin setting.
 - Configuration errors reach the admin dashboard through a problem check; on a
   Discourse without `register_problem_check` they reach only the log.
 - The reduction of `tekst` models markdown-it and Discourse's BBCode rules; it is not
