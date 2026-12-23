@@ -376,7 +376,7 @@ The shared rules R1-R7 of client-php `v0.3.0`, against its contract's
 - **The key** (R7): `ApiKeyValidator`, the setting's validator, refuses another key or an
   empty one while the current key has a relayed text with no confirmed withdrawal; a key
   that relayed nothing (revoked or not) is never locked, nor one the gateway called
-  unknown, from its first `401 brak_klucza` on, with no text after that answer: the new key
+  unknown, from its first `401 brak_klucza` on, with no text after the last such answer: the new key
   is taken at once and the old one's withdrawal goes on to its end. A queue that cannot be read refuses the change.
 - **The dashboard**: `MinosConsentProblem` (whatever the switch) names an open withdrawal
   with its last status and code, one an unusable address holds back, one waiting for another

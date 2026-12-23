@@ -638,6 +638,21 @@ RSpec.describe Jobs::MinosReports do
         expect(store.get("withdrawal:#{key_fp}")).to include("open" => false)
       end
 
+      it "counts the 30 days anew when the key was back in between" do
+        store.mark_relayed(key_fp, now - 60)
+        stub_request(:post, withdrawal_url).to_return(refusal(503, "klucz_odtwarzany", 300))
+        key_elsewhere("")
+        run
+        key_elsewhere(key)
+        run(now + 86_400)
+        expect(store.get("withdrawal:#{key_fp}")).to include("blocked" => nil, "replaced_at" => 0)
+
+        key_elsewhere("")
+        run(now + (20 * 86_400))
+        run(now + (31 * 86_400))
+        expect(store.get("withdrawal:#{key_fp}")).to include("open" => true, "replaced_at" => now + (20 * 86_400))
+      end
+
       it "ends unconfirmed, loudly, 30 days after the key was found gone" do
         store.mark_relayed(key_fp, now - 60)
         key_elsewhere("")
@@ -880,6 +895,48 @@ RSpec.describe Jobs::MinosReports do
       run(now + 7200)
       expect(store.get("withdrawal:#{key_fp}")).to include("open" => true, "blocked" => "other_key")
     end
+  end
+
+  it "frees a revoked key at the next 401 brak_klucza after a consent switched on once more (R7)" do
+    other = "wgb2b_klucz_inny_000000000000000000"
+    stub_request(:post, withdrawal_url).to_return(refusal(401, "brak_klucza"))
+    stub_request(:post, report_url).to_return(refusal(401, "brak_klucza"))
+    store.mark_relayed(key_fp, now - 60)
+    SiteSetting.minos_report_consent = true
+    SiteSetting.minos_report_consent = false
+    run
+    expect(store.key_locked?(key_fp)).to eq(false)
+
+    # Later, the consent on again and one more text, refused as well.
+    freeze_time(Time.at(now + 7200))
+    SiteSetting.minos_report_consent = true
+    queue_report(43, with_text: true, at: now + 7200)
+    MinosModeration::ReportSender.send(:send_reports, now + 7200)
+    expect(store.key_locked?(key_fp)).to eq(true)
+
+    freeze_time(Time.at(now + 7300))
+    SiteSetting.minos_report_consent = false
+    run(now + 7300)
+    expect(store.key_locked?(key_fp)).to eq(false)
+
+    # Another answer in between does not lock it again.
+    stub_request(:post, withdrawal_url).to_return(refusal(503, "klucz_odtwarzany", 300))
+    freeze_time(Time.at(now + 11_000))
+    run(now + 11_000)
+    expect(store.get("withdrawal:#{key_fp}")).to include("open" => true, "http" => 503, "refused_at" => now)
+    expect(store.key_locked?(key_fp)).to eq(false)
+
+    # The 30 days count from the first refusal, and their end covers the later text too.
+    stub_request(:post, withdrawal_url).to_return(refusal(401, "brak_klucza"))
+    [31 * 86_400, (31 * 86_400) + 300].each do |later|
+      freeze_time(Time.at(now + later))
+      run(now + later)
+    end
+    expect(store.rows(MinosModeration::ReportStore::WITHDRAWAL)).to be_empty
+    expect(store.relayed).to be_empty
+
+    SiteSetting.minos_api_key = other
+    expect(SiteSetting.minos_api_key).to eq(other)
   end
 
   describe "a multisite forum" do

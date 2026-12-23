@@ -21,7 +21,7 @@ module MinosModeration
   #   (`wszystkie: true`, R6): `key_fp`, `open`, `created_at`, `retry_at`, `attempts`,
   #   `started_at`, `http`, `code`, `answered_at` (the last failure: its status, its code and
   #   when), `refused_at` (the FIRST `401 brak_klucza`, never reset while the withdrawal is
-  #   open), `blocked` (why it cannot be sent at all, one of
+  #   open) and `unknown_at` (the LAST one), `blocked` (why it cannot be sent at all, one of
   #   `ReportSender::BLOCKS`), `replaced_at` (since when its key is not the forum's; 0 while
   #   it is), `closed_at`. Open until the gateway confirms it.
   # - `relayed:<key fingerprint>`: that a text left under a key (`key_fp`, `at`), recorded
@@ -209,6 +209,7 @@ module MinosModeration
             "code" => open ? before["code"] : nil,
             "answered_at" => open ? before["answered_at"].to_i : 0,
             "refused_at" => open ? before["refused_at"].to_i : 0,
+            "unknown_at" => open ? before["unknown_at"].to_i : 0,
             "blocked" => open ? before["blocked"] : nil,
             "replaced_at" => open ? before["replaced_at"].to_i : 0,
             "closed_at" => 0,
@@ -287,8 +288,9 @@ module MinosModeration
     # Whether a key must not be replaced (R7): texts left under it, no withdrawal of them
     # was confirmed, and only this key can withdraw them. A key the gateway itself said it
     # does not know is not locked from the first `401 brak_klucza` to that withdrawal on,
-    # whatever came after it (a forum whose key was revoked enters a new one at once, and the
-    # withdrawal goes on to its end), unless a text left under it after that answer. Nothing relayed, nothing locked: a revoked key never
+    # whatever other answer came after it (a forum whose key was revoked enters a new one at
+    # once, and the withdrawal goes on to its end), unless a text left under it since the LAST
+    # such answer: the next one frees it again. Nothing relayed, nothing locked: a revoked key never
     # locks the field by itself.
     #
     # @param key_fp [String] the current key's fingerprint.
@@ -302,7 +304,7 @@ module MinosModeration
       withdrawal = get("#{WITHDRAWAL}#{key_fp}")
       return true unless withdrawal && withdrawal["open"] == true
 
-      marker["at"].to_i > withdrawal["refused_at"].to_i
+      marker["at"].to_i > withdrawal["unknown_at"].to_i
     end
 
     # @param withdrawal [Hash{String => Object}, nil] a withdrawal row.

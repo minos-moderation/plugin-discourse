@@ -132,15 +132,15 @@ module MinosModeration
     end
 
     # Whether an open withdrawal is given up (the last two cases of {retain}), and the moment
-    # up to which the texts under its key are past help: a text that left after the key was
-    # refused proves that the key works again, and gets a withdrawal of its own.
+    # up to which the texts under its key are past help: the LAST refusal of the key, so that
+    # an earlier text starts no second 30 days; one that left later gets a withdrawal of its
+    # own.
     #
     # @return [Integer, nil] epoch seconds, or nil when the withdrawal goes on.
     def self.past_help_at(row, cutoff, current_fp)
       if row["key_fp"] == current_fp
-        refused_at = row["refused_at"].to_i
-        waited = row["answered_at"].to_i - refused_at
-        refused_at if ReportStore.hopeless?(row) && waited >= ReportStore::KEEP_S
+        waited = row["answered_at"].to_i - row["refused_at"].to_i
+        row["unknown_at"].to_i if ReportStore.hopeless?(row) && waited >= ReportStore::KEEP_S
       elsif row["replaced_at"].to_i.positive? && row["replaced_at"].to_i < cutoff
         Time.now.to_i
       end
@@ -435,8 +435,11 @@ module MinosModeration
     # @return [Hash] the fields of a withdrawal the gateway did not confirm.
     def self.failed(row, outcome, now)
       refused_at = row["refused_at"].to_i
-      if refused_at.zero? && outcome.http == 401 && outcome.code == Reports::UNKNOWN_KEY
-        refused_at = now
+      unknown_at = row["unknown_at"].to_i
+      if outcome.http == 401 && outcome.code == Reports::UNKNOWN_KEY
+        refused_at = now if refused_at.zero?
+        # The clock at the answer, as a relayed text's own mark is: the two are compared.
+        unknown_at = [Time.now.to_i, now].max
       end
       {
         "started_at" => 0,
@@ -444,6 +447,7 @@ module MinosModeration
         "code" => outcome.code,
         "answered_at" => now,
         "refused_at" => refused_at,
+        "unknown_at" => unknown_at,
       }
     end
 
