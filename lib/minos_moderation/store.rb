@@ -13,7 +13,8 @@ module MinosModeration
   #   `received_at`, `handled_at`;
   # - `attempts` and `attempt` (the current attempt, the suffix of the item id);
   #   `core_hold` (the reason Discourse itself held the post, if it did); `text_digest` and
-  #   `truncated` (what the current attempt sent, without the text); `digests` (every
+  #   `truncated` (what the current attempt sent, without the text); `profile` (the profile
+  #   it was sent with, for a report of a wrong verdict); `digests` (every
   #   attempt's text digest, by attempt number as a String); `verdict` (the parsed payload,
   #   minus `ocenzurowany` once applied); `support_due` (when a verdict with `wsparcie`
   #   was taken for a finished entry, until its signal is raised: `support_raised_at`,

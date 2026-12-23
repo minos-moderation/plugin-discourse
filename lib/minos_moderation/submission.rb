@@ -74,14 +74,17 @@ module MinosModeration
       return VerdictApplier.new(@id).apply_failure(:extraction_failed) unless text
       return VerdictApplier.new(@id).apply_failure(:no_text) if text[:text].empty?
 
+      profile = Settings.profile
       Store.update(@id) do |entry|
         # Every attempt's digest, so a verdict for an earlier attempt of the same text
-        # still counts (`Decision.verdict_for_entry?`).
+        # still counts (`Decision.verdict_for_entry?`). The profile goes with a report of
+        # a wrong verdict (shared plugin rule R2).
         digests = entry["digests"].is_a?(Hash) ? entry["digests"] : {}
         entry.merge(
           "text_digest" => text[:digest],
           "truncated" => text[:truncated],
           "digests" => digests.merge(attempt.to_s => text[:digest]),
+          "profile" => profile,
         )
       end
       meta = {
@@ -94,7 +97,7 @@ module MinosModeration
         Scores.request_body(
           item_id: Scores.item_id(@id, attempt),
           text: text[:text],
-          profile: Settings.profile,
+          profile: profile,
           meta: meta,
         )
       handle(send_request(endpoint, key, body))

@@ -118,16 +118,18 @@ module MinosModeration
     # The route's URL for a gateway base URL, if the key may travel there.
     #
     # @param base_url [String] the administrator's `minos_gateway_url`.
-    # @return [URI::HTTP, nil] the URL of {PATH}; nil unless it is `https` with a host
+    # @param path [String] the route: {PATH}, or a report route (`Reports::REPORT_PATH`,
+    #   `Reports::WITHDRAWAL_PATH`), which the key may travel to under the same rule.
+    # @return [URI::HTTP, nil] the URL of the route; nil unless it is `https` with a host
     #   name and no credentials, query or fragment (plain `http` only to a loopback host,
     #   for the mock gateway).
-    def self.endpoint(base_url)
+    def self.endpoint(base_url, path: PATH)
       uri = URI.parse(base_url.to_s.strip)
       return nil unless uri.is_a?(URI::HTTP) && uri.host && !uri.host.empty?
       return nil if uri.userinfo || uri.query || uri.fragment
       return nil unless uri.scheme == "https" || LOOPBACK.include?(uri.host.downcase)
 
-      uri.dup.tap { |url| url.path = "#{uri.path.chomp("/")}#{PATH}" }
+      uri.dup.tap { |url| url.path = "#{uri.path.chomp("/")}#{path}" }
     rescue URI::Error
       nil
     end

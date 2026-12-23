@@ -141,7 +141,7 @@ przekierowaniami.
 |---|---|---|
 | `minos_enabled` | wyłączone | Włącza moderację nowych postów. |
 | `minos_gateway_url` | `https://gateway.wergiliusz.app` | Adres bramy. Wymagany `https`; zwykłe `http` działa tylko z atrapą bramy na tym samym komputerze (`localhost`). |
-| `minos_api_key` | puste | Klucz forum (nagłówek `X-Gateway-Key`). Pole tajne: nie trafia do logów ani na strony. |
+| `minos_api_key` | puste | Klucz forum (nagłówek `X-Gateway-Key`). Pole tajne: nie trafia do logów ani na strony. Klucza, pod którym przekazano teksty postów do sprawdzenia przez człowieka, nie da się zmienić ani usunąć, dopóki brama nie potwierdzi ich wycofania (zob. „Zgłoszenia błędnych werdyktów i zgoda”). |
 | `minos_webhook_secret` | puste | Sekret, którym brama podpisuje dostawy. Bez niego żaden werdykt nie zostanie przyjęty, więc wtyczka niczego nie wysyła: nowe posty od razu przechodzą w tryb awarii. Pole tajne. |
 | `minos_profile` | `forum_adult` | Profil oceny: `forum_adult` (forum dla dorosłych) albo `forum_teen` (forum dla dzieci i młodzieży). Musi być na liście profili klucza. |
 | `minos_failure_mode` | `fail-closed` | Co zrobić z postem bez oceny: `fail-open` — opublikować, `fail-closed` — zostawić moderatorom. |
@@ -152,6 +152,7 @@ przekierowaniami.
 | `minos_categories` | puste (wszystkie) | Kategorie, w których nowe posty są wstrzymywane i oceniane — także w ich podkategoriach. Post z innej kategorii nie jest oceniany wcale. |
 | `minos_exempt_groups` | puste (żadna) | Grupy, których członków wtyczka nie moderuje: ich posty nie są wstrzymywane ani oceniane. |
 | `minos_max_trust_level` | `4` (wszyscy) | Najwyższy poziom zaufania autora, którego posty są wstrzymywane i oceniane; np. `1` — tylko nowi i podstawowi użytkownicy. Posty autorów z wyższym poziomem nie są oceniane wcale. |
+| `minos_report_consent` | wyłączone | Zgoda forum na przekazanie tekstu posta do sprawdzenia przez człowieka razem ze zgłoszeniem błędnego werdyktu. Bez niej zgłoszenie zawiera tylko etykiety i numery. Włącza ją tylko administrator — aktualizacja nigdy. Wyłączenie wycofuje wszystkie przekazane teksty (zob. „Zgłoszenia błędnych werdyktów i zgoda”). |
 
 ## `fail-open` czy `fail-closed`
 
@@ -257,6 +258,90 @@ odmowie bramy albo błędzie konfiguracji). Liczby powstają z czasów i werdykt
 wtyczka i tak przechowuje przez 30 dni — raport nie zapisuje niczego nowego, nie wysyła
 zapytań do bramy i nie zawiera treści postów, klucza ani sekretu.
 
+## Zgłoszenia błędnych werdyktów i zgoda
+
+Gdy **moderator** zdecyduje inaczej niż brama, wtyczka zgłasza bramie błędny werdykt —
+po to, żeby usługa Minos mogła się poprawić:
+
+- **przywrócenie posta, który brama zablokowała**: moderator zatwierdza w kolejce
+  przeglądu post z werdyktem `zablokowane`, przywraca usunięty albo pokazuje ukryty;
+- **ukrycie posta, który brama przepuściła**: moderator odrzuca w kolejce post z
+  werdyktem `bezpieczne` albo `ocenzurowane`, usuwa opublikowany post, ukrywa go albo
+  usuwa po zgłoszeniu (flagę „zgadzam się”, która zostawia post ukryty lub usunięty).
+
+Wtyczka nie zgłasza decyzji, która zgadza się z werdyktem, decyzji o poście bez werdyktu
+(nieocenionym, po upływie czasu, niewysłanym), działań samej wtyczki (tryb awarii,
+spóźniony werdykt) ani usunięcia posta przez jego autora. Zgłoszenie dotyczy tylko osób z
+uprawnieniami moderatora forum albo kategorii posta. Działa przy włączonej wtyczce
+(`minos_enabled`); decyzja podjęta przy wyłączonej nie jest zgłaszana. Każda decyzja to
+**jedno** zgłoszenie: ta sama decyzja odebrana dwiema drogami (np. flaga przyjęta z
+usunięciem posta) jest zgłaszana raz, a odwrócenie decyzji to nowa decyzja i nowe
+zgłoszenie. Wtyczka nie zgłasza ukrycia posta, którego brama oceniła tylko początek
+(dłuższego niż 3000 znaków) — reszty brama nie widziała.
+
+**Co idzie w zgłoszeniu**: identyfikator posta, którego wtyczka użyła przy ocenie
+(`discourse:<numer zgłoszenia>.<numer próby>`), wersja werdyktu, etykieta bramy
+(kwalifikacja i pierwsza kategoria), etykieta wynikająca z decyzji moderatora i profil
+oceny. Nigdy dane autora ani moderatora.
+
+**Tekst posta tylko za zgodą** (`minos_report_consent`, domyślnie wyłączona): przy włączonej
+zgodzie zgłoszenie zawiera też tekst posta dokładnie taki, jaki brama oceniła (najwyżej
+3000 znaków; może zawierać dane osobowe wpisane w treść), z polem `zgoda: true`. Brama
+przekazuje go do sprawdzenia przez człowieka po stronie usługi Minos i sama go nie
+przechowuje. Tekst idzie tylko wtedy, gdy zmienia się kwalifikacja, i tylko gdy forum ma
+jeszcze dokładnie ten tekst, który oceniono (nie idzie np. dla posta zmienionego od tamtej
+pory ani dla posta opublikowanego z maskowaniem). Zgoda jest sprawdzana jeszcze raz w
+chwili wysyłki: zgłoszenie z kolejki wysłane po wyłączeniu zgody idzie bez tekstu. Przed
+włączeniem zgody uzupełnij politykę prywatności forum.
+
+**Wysyłka**: zgłoszenia czekają w bazie forum i co 5 minut wysyła je zadanie Discourse
+(`Jobs::MinosReports`) — na forum z wieloma witrynami (multisite) osobno dla każdej z nich.
+Odpowiedź `200` kończy zgłoszenie. Gdy recenzja nie przyjęła tekstu (`odrzucone`), pulpit
+administratora mówi, że tekst przepadł; nie jest wysyłany ponownie. Przy `502`, `429`, `503`,
+innym `5xx` albo braku odpowiedzi wtyczka wysyła **to samo** zgłoszenie ponownie — po czasie
+z odpowiedzi bramy albo po minucie, dwóch, czterech… najwyżej co godzinę. Inna odpowiedź
+`4xx` to błąd konfiguracji: wtyczka zapisuje jej kod w logu, pokazuje ją na pulpicie i nie
+wysyła zgłoszenia ponownie. Przy wyłączonej wtyczce zgłoszenia czekają; po 30 dniach od
+decyzji znikają, wysłane czy nie.
+
+**Wycofanie zgody**: wyłączenie `minos_report_consent` (także przy wyłączonej wtyczce, także
+zmiana wpisana wprost do bazy — wtedy przy najbliższym przebiegu zadania) usuwa tekst z
+każdego czekającego zgłoszenia i kolejkuje wycofanie wszystkich przekazanych tekstów
+(`wszystkie: true`) pod kluczem, pod którym je przekazano (gdy żadnego tekstu nie
+przekazano, nie ma czego wycofywać i wtyczka niczego nie wysyła). Wtyczka wysyła je co 5 minut
+także przy wyłączonej wtyczce i ponawia jak zgłoszenia, aż brama potwierdzi wycofanie
+(`"wycofano": true`). Wycofanie czeka, aż skończy się wysyłka zgłoszenia z tekstem, która
+właśnie trwa. Dopóki wycofanie czeka, pulpit administratora mówi o tym z ostatnim statusem
+i kodem bramy, a gdy brama odmawia w sposób, którego ponawianie nie naprawi, albo nie
+potwierdza wycofania przez godzinę, administratorzy dostają też wiadomość prywatną (i
+e-mail, zgodnie z ich ustawieniami powiadomień) — najwyżej raz na dobę. Gdy brama odpowiada, że nie zna klucza (`401 brak_klucza`), nic tego wycofania
+nie wyśle: wtyczka ponawia je co godzinę, a po **30 dniach od pierwszej** takiej odpowiedzi
+je porzuca — teksty zostają wtedy u recenzentów do końca ich okresu przechowywania i o ich
+wycofanie trzeba poprosić operatora usługi Minos.
+
+**Klucz**: tylko klucz, pod którym przekazano teksty, może je wycofać. Dlatego wtyczka nie
+pozwala zmienić ani usunąć klucza (`minos_api_key`), dopóki pod obecnym kluczem są teksty
+bez potwierdzonego wycofania. Klucz, pod którym nie przekazano żadnego tekstu (także
+unieważniony), można zmienić zawsze.
+
+**Przed unieważnieniem klucza albo usunięciem wtyczki** (Discourse nie uruchamia przy
+usuwaniu wtyczki żadnego jej kodu, więc tę procedurę wykonuje administrator):
+
+1. wyłącz `minos_report_consent` — nie wyłączaj wtyczki ani nie zmieniaj klucza;
+2. poczekaj, aż z pulpitu administratora zniknie informacja „Minos — zgłoszenia błędnych
+   werdyktów” o czekającym wycofaniu (przy działającej bramie najwyżej kilka minut; do
+   tego czasu informacja podaje ostatni status i kod bramy);
+3. dopiero potem unieważnij klucz albo usuń wtyczkę z `app.yml` i przebuduj kontener.
+
+Jeśli wycofania nie da się potwierdzić (brama stale odmawia albo klucz unieważniono
+wcześniej), teksty przekazane pod tym kluczem zostają u recenzentów do końca ich okresu
+przechowywania; poproś wtedy operatora usługi Minos o ich wycofanie. Usunięcie wtyczki nie
+usuwa jej danych z bazy forum (`PluginStore`): czekające zgłoszenia (po kroku 1 już bez
+tekstów) zostają tam do usunięcia przez administratora.
+
+Wtyczka nie ma przycisku wycofania jednego zgłoszonego posta (`id`); zgodę cofa się w
+całości.
+
 ## Co wtyczka wysyła, a czego nigdy
 
 Do bramy trafia, dla każdego wstrzymanego posta:
@@ -298,9 +383,15 @@ Do bramy trafia, dla każdego wstrzymanego posta:
 - **sygnały antyspamowe**: liczba linków w poście, to, czy to pierwszy post autora, oraz
   do 10 domen, do których prowadzą linki i obrazki (np. `example.com`, bez reszty adresu).
 
+Po decyzji moderatora wbrew werdyktowi idzie też **zgłoszenie błędnego werdyktu**:
+identyfikator, wersja werdyktu, dwie etykiety i profil, a tekst posta tylko za zgodą
+forum (`minos_report_consent`); przy wyłączeniu zgody — jej **wycofanie**. Zob.
+„Zgłoszenia błędnych werdyktów i zgoda”.
+
 Wtyczka **nigdy** nie wysyła danych autora — adresu e-mail, adresu IP, identyfikatora ani
 nazwy użytkownika — ani wiadomości prywatnych. Klucz trafia wyłącznie do nagłówka żądania do
-bramy; ani klucz, ani sekret nie są zapisywane w logach ani pokazywane na stronach. W
+bramy; ani klucz, ani sekret nie są zapisywane w logach ani pokazywane na stronach (wtyczka
+pamięta tylko skrót SHA-256 klucza, pod którym przekazała teksty). W
 logach Discourse wtyczka zapisuje ostrzeżenia z numerem zgłoszenia, statusem HTTP i kodem
 błędu bramy, czasem do ponowienia, nazwą kroku, który się nie udał, i nazwą klasy błędu
 (np. `ActiveRecord::RecordInvalid`) — nigdy treści komunikatu błędu, treści posta, ciała
@@ -316,6 +407,13 @@ usuwa go ze stanu posta. Oba terminy obowiązują także przy wyłączonym ustaw
 `minos_enabled`: wyłączona wtyczka niczego nie wysyła ani nie stosuje, ale co 5 minut
 nadal usuwa dane starsze niż te terminy. Oryginalnej treści posta wtyczka nie
 przechowuje wcale.
+
+Zgłoszenia błędnych werdyktów czekają w tej samej bazie do odpowiedzi bramy, najdłużej
+**30 dni** od decyzji moderatora; ślad decyzji (etykieta, liczba zgłoszeń, czas — bez
+danych moderatora) też 30 dni. Zgłoszenie złożone przy włączonej zgodzie niesie oceniony
+tekst posta: wtyczka usuwa go po odpowiedzi bramy, przy wyłączeniu zgody i najpóźniej po
+30 dniach. Wycofanie zgody wtyczka trzyma, dopóki brama go nie potwierdzi, i jeszcze 30
+dni potem, razem ze skrótem SHA-256 klucza, którego dotyczy (nigdy samym kluczem).
 
 Dłużej niż 30 dni zostają wpisy w **rejestrach samego Discourse**, które powstają, gdy
 wtyczka działa — podlegają one zasadom przechowywania danych forum, a nie wtyczki, i
