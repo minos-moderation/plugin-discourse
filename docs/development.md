@@ -339,8 +339,11 @@ The shared rules R1-R7 of client-php `v0.3.0`, against its contract's
   withdrawals (whatever the switch), then the reports (only while enabled). Every request
   is claimed under the lock first (`started_at`; a row whose request is out is skipped by
   an overlapping run, and taken as over after `STALE_S`); a row is re-read and written
-  only while it exists (`ReportStore.update`). Before each report the consent is read
-  from the settings' store (`SiteSetting.provider.find`, past this process's cache), the
+  only while it exists, by one conditional `UPDATE` that must change exactly one row
+  (`ReportStore.update`: the lock alone does not outlive a Redis restart). Before each report
+  the plugin's switch and the consent are read
+  from the settings' store (`SiteSetting.provider.find`, past this process's cache; switched
+  off, the run gives the row back and stops), the
   text kept only with it on and its digest intact, and the key recorded as having relayed
   a text (`relayed:<sha256 of the key>`) before the request leaves. The key is read from
   the settings' store once per request, after its claim (`Settings.api_key_now`), and that
@@ -348,30 +351,40 @@ The shared rules R1-R7 of client-php `v0.3.0`, against its contract's
   started with releases the claim and stops the run, for reports and withdrawals alike.
 - **Withdrawal** (`Consent`, R6): `DiscourseEvent.on(:site_setting_changed)` (not the
   plugin's `on`, which runs only while enabled) queues `wszystkie: true` under every key that
-  relayed a text (none under a key that relayed nothing), and deletes every waiting text.
-  Retention drops at once an open withdrawal whose key has no relayed text left (and no
-  request on its way), and the dashboard names only withdrawals with something to
-  withdraw, so no alarm stays for good. The job's watch
+  relayed a text and under the forum's key whether or not a text is recorded under it (a
+  restored database may have lost the record), and deletes every waiting text. A withdrawal
+  that covers nothing known ends with its key: retention drops it once its key is not the
+  forum's. The job's watch
   also queues it when the consent went off without the event (`consent_seen`), and for any
-  key with a relayed text and no open withdrawal. A withdrawal waits while a report
+  key with a relayed text and no open withdrawal; with the consent on only for a key that is
+  no longer the forum's. A withdrawal waits while a report
   carrying a text is on its way (checked again inside its claim), is closed only by `200`
   with `"wycofano": true`, and clears the key's mark only if no text left after it started.
-  A text report records its key again when its answer comes: a request may outlive
-  `STALE_S` (Net::HTTP's timeouts count per phase and per read), and a withdrawal that
-  overtook it is then queued again by the next run (R6: "sent again after it if that
-  report got an answer after the withdrawal").
-  `401 brak_klucza` is retried hourly and dropped 30 days after the FIRST such refusal.
+  A text report records its key again when its request ends, by an answer or without one: a
+  request may outlive `STALE_S` (Net::HTTP's timeouts count per phase and per read), and a
+  withdrawal that overtook it is then queued again (`ReportStore.withdrawn_since?`).
+  `401 brak_klucza` is retried hourly; one that comes when 30 days have passed since the
+  FIRST such refusal ends the withdrawal, and no other answer does. A withdrawal whose key the
+  forum replaced outside the settings page waits for that key for 30 days (`replaced_at`).
+  Both ends are unconfirmed and loud (`AdminAlert.withdrawal_ended`, the log, the dashboard
+  for 30 days).
+- **What cannot be sent at all** (`ReportSender.note_blocked`): the forum has another key or
+  none, or the gateway's address is unusable. Each run notes it on the withdrawal
+  (`blocked`), logs it when it begins, and tells the administrators.
 - **The key** (R7): `ApiKeyValidator`, the setting's validator, refuses another key or an
   empty one while the current key has a relayed text with no confirmed withdrawal; a key
   that relayed nothing (revoked or not) is never locked, nor one the gateway called
-  unknown with no text after that answer. A queue that cannot be read refuses the change.
+  unknown, from its first `401 brak_klucza` on, with no text after that answer: the new key
+  is taken at once and the old one's withdrawal goes on to its end. A queue that cannot be read refuses the change.
 - **The dashboard**: `MinosConsentProblem` (whatever the switch) names an open withdrawal
-  with its last status and code, one waiting for another key, one for an unknown key, the
+  with its last status and code, one an unusable address holds back, one waiting for another
+  key, one for an unknown key, the last one that ended without a confirmation, the
   last report refused as a wrong request, and a consented text the review refused.
-  A withdrawal refused in a way sending again cannot cure, or unconfirmed for an hour, also
-  sends the `admins` group a private message (`AdminAlert`, core's `GroupMessage` with
-  `system_messages.minos_withdrawal_failed`, at most daily; Discourse e-mails it by each
-  administrator's preferences): status and code only.
+  A withdrawal refused in a way sending again cannot cure, unconfirmed for an hour, blocked
+  or ended without a confirmation also sends the `admins` group a private message
+  (`AdminAlert`, core's `GroupMessage` with `system_messages.minos_withdrawal_failed`,
+  `_blocked`, `_ended`, each at most daily; Discourse e-mails it by each administrator's
+  preferences): the status and the code, or what stands in the way.
 
 What differs from the rules, and why:
 
@@ -469,9 +482,12 @@ row moved into the table above needs one (`spec/lib/compliance_table_spec.rb`).
 | `R2` | what a report carries: the item id, `wersja`, the two labels, the profile | `Reports.report_for`/`report_body` (the first sorted `kategoria`, `null`s), the profile stored with the entry at submission (`Submission`); `spec/lib/reports_spec.rb` "reports restoring a blocked post with the gateway's labels and the item id it used", "the report's body", `spec/integration/moderator_decision_spec.rb` "queues one report with the item id, wersja, both labels and the profile", `spec/lib/report_mock_gateway_spec.rb` (the mock takes the body) |
 | `R3` | the text leaves only behind a consent setting that is off by default | `minos_report_consent` (default `false`, the description says what is sent and where), `ModeratorDecision.assessed_text` (digest, A1), `ReportSender.send_report` reads `Settings.consent_now?` (the settings' store) before EACH request, `Reports.text_allowed?`; `spec/integration/moderator_decision_spec.rb` "the text, only behind the consent", `spec/jobs/minos_reports_spec.rb` "does not go when the consent was switched off elsewhere after the decision", "is read again before EACH request", `spec/repo/settings_yml_spec.rb`, `spec/repo/locales_spec.rb` "says plainly what a report sends" |
 | `R4` | `200` is final; `wylaczone` is no error; `odrzucone` is told to the operator; `502`, `429`, `503` are sent again | `Reports.classify_report`, `Reports.backoff`, `ReportSender` (`wait`, `report_counted`, `ReportStore.record_report_problem`/`record_text_lost`, `MinosConsentProblem`); `spec/lib/reports_spec.rb` "the answer to a report", `spec/jobs/minos_reports_spec.rb` "a report (R4)", "records a text the review refused for good", `spec/lib/report_mock_gateway_spec.rb` "reads the mock's refusals", "tells a text the review refused" |
-| `R5` | one report per moderator decision; a retry is not a second report | `ReportStore.record_decision` (the decision's label, reports numbered per decision), the retry keeps the same row; `spec/integration/moderator_decision_spec.rb` "one report per decision", "queues one report for a flag agreed with a deletion, heard twice", `spec/jobs/minos_reports_spec.rb` "keeps the SAME report after 502, 429 and 503", "is atomic: a run that overlaps another sends nothing that run has on its way" |
-| `R6` | a withdrawal is kept and sent again until a `200`, also with the plugin off | `Consent` (`DiscourseEvent.on`, also while disabled), `ReportSender.watch_consent` (a consent off without the event, a relayed key with no withdrawal), `send_withdrawals` (waits for a text on its way, closed only on `"wycofano": true`), `ReportStore.withdraw` (texts deleted), `Reports.classify_withdrawal`; odstępstwo: a `401 brak_klucza` withdrawal is dropped 30 days after the first refusal, because no key can ever send it (as the phpBB and WordPress plugins; README) — issue: pending owner; odstępstwo: no withdrawal by `id`, the consent is taken back as a whole (README) — issue: pending owner; `spec/jobs/minos_reports_spec.rb` "a withdrawal of consent (R6)", "a multisite forum", `spec/lib/report_mock_gateway_spec.rb` "takes every relayed text back" |
-| `R7` | everything is withdrawn before the key is revoked or the plugin uninstalled | `ApiKeyValidator` (the key cannot change while a relayed text is not withdrawn; free when nothing was relayed), `MinosConsentProblem`, odstępstwo: Discourse runs no plugin code when a plugin is removed, so there is no bounded wait before an uninstall; the README's procedure (consent off, wait for the dashboard, then revoke or remove) replaces it ("Reports of wrong verdicts and the consent") — issue: pending owner; `spec/jobs/minos_reports_spec.rb` "the key field (R7)", "the dashboard", `spec/repo/settings_yml_spec.rb` "guards the key with the validator" |
+| `R5` | one report per moderator decision; a retry is not a second report | `ReportStore.record_decision` (the decision's label, reports numbered per decision), the retry keeps the same row; a row is taken by one conditional `UPDATE` that must change one row (`ReportStore.update`), and its age is read from the real clock; `spec/integration/moderator_decision_spec.rb` "one report per decision", "queues one report for a flag agreed with a deletion, heard twice", `spec/jobs/minos_reports_spec.rb` "keeps the SAME report after 502, 429 and 503", "is atomic: a run that overlaps another sends nothing that run has on its way", "a row changed behind the lock (R5)" |
+| `R6` | a withdrawal is kept and sent again until a `200`, also with the plugin off | `Consent` (`DiscourseEvent.on`, also while disabled), `ReportSender.watch_consent` (a consent off without the event, a relayed key with no withdrawal), `send_withdrawals` (waits for a text on its way, closed only on `"wycofano": true`), `ReportStore.withdraw` (texts deleted), `Reports.classify_withdrawal`; `ReportSender.note_blocked` and `AdminAlert` (what cannot be sent at all, or ended unconfirmed, is told in a message, the log and the dashboard). `401 brak_klucza`: ended by one that comes 30 days after the first, or 30 days after the key was found replaced outside the settings — the end the rule itself gives since client-php's PR 26, so no deviation. Odstępstwo: no withdrawal by `id`, the consent is taken back as a whole (README; minos-moderation/minos#191); `spec/jobs/minos_reports_spec.rb` "a withdrawal of consent (R6)", "a multisite forum", `spec/lib/report_mock_gateway_spec.rb` "takes every relayed text back" |
+| `R7` | everything is withdrawn before the key is revoked or the plugin uninstalled | `Consent.withdraw_everything` (under the forum's key too when no text is recorded), `ApiKeyValidator` (the key cannot change while a relayed text is not withdrawn; free when nothing was relayed, and after the first `401 brak_klucza`), `MinosConsentProblem`. Odstępstwo: Discourse runs no plugin code when a plugin is removed, so there is no bounded wait before an uninstall; the README's procedure (consent off, wait for the dashboard, then revoke or remove) replaces it ("Reports of wrong verdicts and the consent"; minos-moderation/minos#192); `spec/jobs/minos_reports_spec.rb` "the key field (R7)", "the dashboard", `spec/repo/settings_yml_spec.rb` "guards the key with the validator" |
+| `P1` | the archive carries no lock file, tests or mock, and pins the client | n/d: Discourse installs the plugin from its git repository, with no archive, and the plugin runs no client-php code |
+| `D1` | this file is the one source; `CLAUDE.md` points at it, `docs/development.md` maps it | `CLAUDE.md` (one line), this table; `spec/lib/compliance_table_spec.rb` |
+| `D2` | shared compliance scenarios in `scenarios/` | odstępstwo: client-php has no scenarios yet (minos-moderation/minos#44, step 5) |
 
 ## Tests
 

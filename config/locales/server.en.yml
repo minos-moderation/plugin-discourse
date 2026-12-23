@@ -5,7 +5,7 @@ en:
   site_settings:
     minos_enabled: "Włącza moderację nowych postów przez Minos. Nowy post czeka w kolejce do przeglądu, dopóki brama Wergiliusz nie przyśle werdyktu. Adres webhooka, który podajesz operatorowi bramy: https://ADRES-TWOJEGO-FORUM%{base_path}/minos/webhook"
     minos_gateway_url: "Adres bramy Wergiliusz. Wymagany https; zwykłe http działa tylko z bramą testową na tym samym komputerze (localhost)."
-    minos_api_key: "Klucz API forum (nagłówek X-Gateway-Key, zaczyna się od wgb2b_), wydany przez operatora bramy. Wtyczka nie zapisuje go w logach ani nie pokazuje na stronach. Klucza, pod którym przekazano teksty postów do sprawdzenia przez człowieka (ustawienie minos_report_consent), nie da się zmienić ani usunąć, dopóki brama nie potwierdzi ich wycofania: tylko ten klucz może je wycofać."
+    minos_api_key: "Klucz API forum (nagłówek X-Gateway-Key, zaczyna się od wgb2b_), wydany przez operatora bramy. Wtyczka nie zapisuje go w logach ani nie pokazuje na stronach. Klucza, pod którym przekazano teksty postów do sprawdzenia przez człowieka (ustawienie minos_report_consent), nie da się zmienić ani usunąć, dopóki brama nie potwierdzi ich wycofania albo nie odpowie, że nie zna tego klucza: tylko ten klucz może je wycofać."
     minos_webhook_secret: "Sekret webhooka, wydrukowany raz przy wydaniu klucza. Służy do sprawdzania podpisu każdej dostawy na adres https://ADRES-TWOJEGO-FORUM%{base_path}/minos/webhook — bez niego żaden werdykt nie zostanie przyjęty, więc wtyczka niczego nie wysyła, a nowe posty od razu przechodzą w tryb awarii."
     minos_profile: "Profil oceny: forum_adult (forum dla dorosłych) albo forum_teen (forum dla dzieci i młodzieży). Profil musi być na liście profili klucza."
     minos_failure_mode: "Co zrobić z postem, którego brama nie oceniła (odpowiedź nieocenione, brak werdyktu w wyznaczonym czasie, błąd konfiguracji): fail-open — opublikować bez oceny; fail-closed — zostawić moderatorom w kolejce do przeglądu."
@@ -33,6 +33,20 @@ en:
         Dopóki brama go nie potwierdzi, teksty przekazane wcześniej mogą zostać u recenzentów. Wtyczka ponawia wycofanie (najrzadziej co godzinę), także przy wyłączonej wtyczce. Nie unieważniaj klucza API ani nie usuwaj wtyczki, dopóki z [pulpitu administratora](%{base_url}/admin) nie zniknie informacja „Minos — zgłoszenia błędnych werdyktów”. Gdy brama odpowiada, że nie zna klucza (kod brak_klucza), wycofania nie da się wysłać: poproś operatora usługi Minos o wycofanie zgłoszeń.
 
         Ta wiadomość przychodzi najwyżej raz na dobę.
+    minos_withdrawal_blocked:
+      subject_template: "Minos: wycofania zgody na przekazywanie tekstów nie da się wysłać"
+      text_body_template: |
+        Wtyczka Minos ma wycofać u bramy Wergiliusz zgodę na przekazywanie tekstów postów do sprawdzenia przez człowieka, ale nie może wysłać tego wycofania: %{powod}.
+
+        Dopóki brama go nie potwierdzi, teksty przekazane wcześniej mogą zostać u recenzentów. Popraw to w [ustawieniach wtyczki](%{base_url}/admin/site_settings/category/plugins?filter=minos); wtyczka wyśle wtedy wycofanie sama, także gdy jest wyłączona. Jeśli to niemożliwe, poproś operatora usługi Minos o wycofanie zgłoszeń. Stan pokazuje [pulpit administratora](%{base_url}/admin).
+
+        Ta wiadomość przychodzi najwyżej raz na dobę.
+    minos_withdrawal_ended:
+      subject_template: "Minos: wycofanie zgody skończyło się bez potwierdzenia bramy"
+      text_body_template: |
+        Wtyczka Minos przez 30 dni nie mogła wycofać u bramy Wergiliusz zgody na przekazywanie tekstów postów do sprawdzenia przez człowieka (ostatni kod %{kod}): brama nie zna klucza, pod którym je przekazano, albo forum ma już inny klucz. Wtyczka nie wysyła tego wycofania ponownie.
+
+        Teksty przekazane pod tamtym kluczem mogą zostać u recenzentów do końca ich okresu przechowywania. Poproś operatora usługi Minos o ich wycofanie.
   reports:
     minos_moderation:
       title: "Minos — czas do werdyktu i werdykty"
@@ -96,11 +110,17 @@ en:
       apply_stuck: "werdyktu nie udało się zastosować przez dobę"
       person_acted: "ktoś zajął się już tym postem, więc jego decyzja zostaje"
     errors:
-      key_relayed: "Pod obecnym kluczem przekazano teksty postów do sprawdzenia przez człowieka i brama nie potwierdziła jeszcze ich wycofania. Tylko ten klucz może je wycofać: wyłącz zgodę minos_report_consent i poczekaj, aż z pulpitu administratora zniknie informacja o czekającym wycofaniu, a dopiero potem zmień klucz."
+      key_relayed: "Pod obecnym kluczem przekazano teksty postów do sprawdzenia przez człowieka i brama nie potwierdziła jeszcze ich wycofania. Tylko ten klucz może je wycofać: wyłącz zgodę minos_report_consent i poczekaj, aż z pulpitu administratora zniknie informacja o czekającym wycofaniu, a dopiero potem zmień klucz. Jeśli brama odpowie, że nie zna tego klucza (pulpit to pokaże), możesz go zmienić od razu."
+    withdrawal_blocks:
+      other_key: "forum ma teraz inny klucz API (minos_api_key) niż ten, pod którym przekazano teksty, a tylko tamten klucz może je wycofać"
+      no_key: "forum nie ma klucza API (minos_api_key), a tylko klucz, pod którym przekazano teksty, może je wycofać"
+      address: "adres bramy (minos_gateway_url) jest nieprawidłowy albo nie używa https"
     consent_problems:
       withdrawal_waiting: "wycofanie zgody na przekazywanie tekstów czeka na potwierdzenie bramy (ostatnio HTTP %{http}, kod %{kod}); wtyczka je ponawia, także przy wyłączonej wtyczce — nie unieważniaj klucza ani nie usuwaj wtyczki, dopóki ten komunikat nie zniknie"
-      withdrawal_other_key: "wycofanie zgody czeka na klucz API, pod którym przekazano teksty, a forum ma teraz inny klucz; przywróć poprzedni klucz, aż brama potwierdzi wycofanie, albo poproś operatora usługi Minos o wycofanie zgłoszeń tamtego klucza"
-      withdrawal_unknown_key: "brama nie zna klucza, pod którym przekazano teksty (HTTP 401, kod brak_klucza), więc wycofania nie da się wysłać; teksty zostają u recenzentów do końca ich okresu przechowywania — poproś operatora usługi Minos o ich wycofanie"
+      withdrawal_no_address: "wycofania zgody na przekazywanie tekstów nie da się wysłać, bo adres bramy (minos_gateway_url) jest nieprawidłowy albo nie używa https; popraw adres — nie unieważniaj klucza ani nie usuwaj wtyczki, dopóki ten komunikat nie zniknie"
+      withdrawal_other_key: "wycofanie zgody czeka na klucz API, pod którym przekazano teksty, a forum ma teraz inny klucz albo nie ma żadnego; przywróć poprzedni klucz, aż brama potwierdzi wycofanie, albo poproś operatora usługi Minos o wycofanie zgłoszeń tamtego klucza (po 30 dniach od zmiany klucza wtyczka przestaje na niego czekać)"
+      withdrawal_unknown_key: "brama nie zna klucza API forum (HTTP 401, kod brak_klucza), więc wycofanie zgody na przekazywanie tekstów do niej nie dociera; wtyczka ponawia je przez 30 dni od pierwszej takiej odpowiedzi, a przekazane teksty zostają u recenzentów do końca ich okresu przechowywania — poproś operatora usługi Minos o ich wycofanie"
+      withdrawal_ended: "wycofanie zgody na przekazywanie tekstów skończyło się bez potwierdzenia bramy (%{data}); teksty przekazane pod tamtym kluczem mogą zostać u recenzentów do końca ich okresu przechowywania — poproś operatora usługi Minos o ich wycofanie"
       report_refused: "brama odrzuciła zgłoszenie błędnego werdyktu jako błędne (HTTP %{http}, kod %{kod}); to zgłoszenie nie zostanie wysłane ponownie"
       text_lost: "recenzja nie przyjęła tekstu zgłoszenia przekazanego za zgodą forum (ostatnio %{data}); tekst przepadł i nie zostanie wysłany ponownie, zgłoszenie zostało policzone"
     problems:

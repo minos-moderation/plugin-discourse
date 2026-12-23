@@ -141,7 +141,7 @@ przekierowaniami.
 |---|---|---|
 | `minos_enabled` | wyłączone | Włącza moderację nowych postów. |
 | `minos_gateway_url` | `https://gateway.wergiliusz.app` | Adres bramy. Wymagany `https`; zwykłe `http` działa tylko z atrapą bramy na tym samym komputerze (`localhost`). |
-| `minos_api_key` | puste | Klucz forum (nagłówek `X-Gateway-Key`). Pole tajne: nie trafia do logów ani na strony. Klucza, pod którym przekazano teksty postów do sprawdzenia przez człowieka, nie da się zmienić ani usunąć, dopóki brama nie potwierdzi ich wycofania (zob. „Zgłoszenia błędnych werdyktów i zgoda”). |
+| `minos_api_key` | puste | Klucz forum (nagłówek `X-Gateway-Key`). Pole tajne: nie trafia do logów ani na strony. Klucza, pod którym przekazano teksty postów do sprawdzenia przez człowieka, nie da się zmienić ani usunąć, dopóki brama nie potwierdzi ich wycofania albo nie odpowie, że nie zna tego klucza (zob. „Zgłoszenia błędnych werdyktów i zgoda”). |
 | `minos_webhook_secret` | puste | Sekret, którym brama podpisuje dostawy. Bez niego żaden werdykt nie zostanie przyjęty, więc wtyczka niczego nie wysyła: nowe posty od razu przechodzą w tryb awarii. Pole tajne. |
 | `minos_profile` | `forum_adult` | Profil oceny: `forum_adult` (forum dla dorosłych) albo `forum_teen` (forum dla dzieci i młodzieży). Musi być na liście profili klucza. |
 | `minos_failure_mode` | `fail-closed` | Co zrobić z postem bez oceny: `fail-open` — opublikować, `fail-closed` — zostawić moderatorom. |
@@ -313,17 +313,22 @@ decyzji znikają, wysłane czy nie.
 **Wycofanie zgody**: wyłączenie `minos_report_consent` (także przy wyłączonej wtyczce, także
 zmiana wpisana wprost do bazy — wtedy przy najbliższym przebiegu zadania) usuwa tekst z
 każdego czekającego zgłoszenia i kolejkuje wycofanie wszystkich przekazanych tekstów
-(`wszystkie: true`) pod kluczem, pod którym je przekazano (gdy żadnego tekstu nie
-przekazano, nie ma czego wycofywać i wtyczka niczego nie wysyła). Wtyczka wysyła je co 5 minut
+(`wszystkie: true`) pod kluczem, pod którym je przekazano — a pod obecnym kluczem forum także
+wtedy, gdy wtyczka nie pamięta żadnego przekazanego tekstu, bo baza przywrócona z kopii
+zapasowej mogła ten zapis zgubić. Wtyczka wysyła je co 5 minut
 także przy wyłączonej wtyczce i ponawia jak zgłoszenia, aż brama potwierdzi wycofanie
 (`"wycofano": true`). Wycofanie czeka, aż skończy się wysyłka zgłoszenia z tekstem, która
 właśnie trwa. Dopóki wycofanie czeka, pulpit administratora mówi o tym z ostatnim statusem
 i kodem bramy, a gdy brama odmawia w sposób, którego ponawianie nie naprawi, albo nie
 potwierdza wycofania przez godzinę, administratorzy dostają też wiadomość prywatną (i
-e-mail, zgodnie z ich ustawieniami powiadomień) — najwyżej raz na dobę. Gdy brama odpowiada, że nie zna klucza (`401 brak_klucza`), nic tego wycofania
-nie wyśle: wtyczka ponawia je co godzinę, a po **30 dniach od pierwszej** takiej odpowiedzi
-je porzuca — teksty zostają wtedy u recenzentów do końca ich okresu przechowywania i o ich
-wycofanie trzeba poprosić operatora usługi Minos.
+e-mail, zgodnie z ich ustawieniami powiadomień) — najwyżej raz na dobę. Taka wiadomość
+przychodzi od razu, gdy wycofania w ogóle nie da się wysłać: forum nie ma klucza albo ma już
+inny, albo adres bramy jest nieprawidłowy. Gdy brama odpowiada, że nie zna klucza
+(`401 brak_klucza`), wtyczka ponawia wycofanie co godzinę; jeśli brama odpowiada tak nadal po
+**30 dniach od pierwszej** takiej odpowiedzi, wtyczka przestaje. Tyle samo czeka na klucz,
+który zmieniono poza ustawieniami (np. wprost w bazie): po 30 dniach od zmiany przestaje. W
+obu przypadkach mówi o tym w wiadomości i na pulpicie, a teksty zostają u recenzentów do
+końca ich okresu przechowywania — o ich wycofanie trzeba poprosić operatora usługi Minos.
 
 **Klucz**: tylko klucz, pod którym przekazano teksty, może je wycofać. Dlatego wtyczka nie
 pozwala zmienić ani usunąć klucza (`minos_api_key`), dopóki pod obecnym kluczem są teksty
@@ -338,6 +343,11 @@ usuwaniu wtyczki żadnego jej kodu, więc tę procedurę wykonuje administrator)
    werdyktów” o czekającym wycofaniu (przy działającej bramie najwyżej kilka minut; do
    tego czasu informacja podaje ostatni status i kod bramy);
 3. dopiero potem unieważnij klucz albo usuń wtyczkę z `app.yml` i przebuduj kontener.
+
+Jeśli zgoda jest już wyłączona, ale forum przywrócono wcześniej z kopii zapasowej (zapis o
+przekazanych tekstach mógł zginąć), wyłącz najpierw wtyczkę (`minos_enabled` — wtedy żadne
+zgłoszenie nie wyjdzie), włącz i od razu wyłącz `minos_report_consent`, a potem poczekaj jak
+w kroku 2: wtyczka wyśle wycofanie wszystkiego pod obecnym kluczem.
 
 Jeśli wycofania nie da się potwierdzić (brama stale odmawia albo klucz unieważniono
 wcześniej), teksty przekazane pod tym kluczem zostają u recenzentów do końca ich okresu

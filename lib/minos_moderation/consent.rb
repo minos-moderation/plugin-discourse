@@ -3,8 +3,8 @@
 module MinosModeration
   # Takes the forum's consent to hand a post's text to human review back (shared plugin
   # rule R6) when the administrator switches `minos_report_consent` off: a withdrawal of
-  # everything (`wszystkie: true`) is queued under every key a text left under, and every
-  # waiting report loses its text. `ReportSender` sends it,
+  # everything (`wszystkie: true`) is queued under the forum's key and under every other key
+  # a text left under, and every waiting report loses its text. `ReportSender` sends it,
   # whatever the plugin's switch, until the gateway confirms it.
   #
   # Heard through `DiscourseEvent.on(:site_setting_changed)` directly (`plugin.rb`), not
@@ -28,16 +28,19 @@ module MinosModeration
       )
     end
 
-    # Queues the withdrawal of everything under every key a text left under, and drops the
-    # text of every waiting report. A key nothing was relayed under gets no withdrawal: the
-    # review holds nothing of it, and a withdrawal that can never be needed would stay on
-    # the dashboard for good. A text that leaves after this (its request claimed before)
-    # records its key as it leaves, and the sender's next run queues the withdrawal then.
+    # Queues the withdrawal of everything under the forum's key and under every key a text
+    # left under, and drops the text of every waiting report. The forum's key is asked for
+    # even when no text is recorded under it: a database restored from a backup may have lost
+    # the record while the review kept the text (shared plugin rule R7). Such a withdrawal,
+    # which covers nothing the plugin knows of, ends with its key (`ReportSender.retain`). A
+    # text that leaves after this (its request claimed before) records its key as it leaves,
+    # and the sender's next run queues the withdrawal then.
     #
     # @param now [Integer] the clock, in seconds.
     # @return [void]
     def self.withdraw_everything(now)
-      ReportStore.relayed.keys.reject(&:empty?).each { |key_fp| ReportStore.withdraw(key_fp, now) }
+      keys = [Reports.fingerprint(Settings.api_key_now), *ReportStore.relayed.keys]
+      keys.uniq.reject(&:empty?).each { |key_fp| ReportStore.withdraw(key_fp, now) }
       ReportStore.drop_texts
     end
 

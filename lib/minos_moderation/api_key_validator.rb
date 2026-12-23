@@ -9,7 +9,7 @@ module MinosModeration
   #
   # Not locked: a forum that never relayed a text under the key, one whose withdrawal of
   # everything was confirmed since the last text left, and one whose withdrawal the gateway
-  # refused as an unknown key (`401 brak_klucza`) with no text after that answer
+  # once refused as an unknown key (`401 brak_klucza`) with no text after that answer
   # (`ReportStore.key_locked?`). The same key again is always taken.
   #
   # Discourse resolves a setting's validator by name when it loads the settings, before
