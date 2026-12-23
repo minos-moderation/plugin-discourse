@@ -110,13 +110,24 @@ przekierowaniami.
            cd: $home/plugins
            cmd:
              - git clone https://github.com/discourse/docker_manager.git
-             - git clone https://github.com/minos-moderation/plugin-discourse.git minos-moderation
+             - git clone --branch v0.1.0 --depth 1 https://github.com/minos-moderation/plugin-discourse.git minos-moderation
    ```
 
-   To instalacja z gałęzi `main` — **stan przejściowy** do pierwszego wydania wtyczki
-   (tagu `v0.1.0`): przy każdym `./launcher rebuild app` forum pobiera wtedy najnowszy
-   stan `main`. Po wydaniu instrukcja wskaże instalację z tagu
-   (`git clone --branch v0.1.0 …`), a aktualizacja będzie zmianą tagu w tym wierszu.
+   To instalacja z **wydania** (tagu `v0.1.0`): przebudowa kontenera nie zmienia wersji
+   wtyczki. **Aktualizacja:** zmień tag w `app.yml` i uruchom `./launcher rebuild app`.
+   Lista wydań: https://github.com/minos-moderation/plugin-discourse/releases.
+
+   Forum zainstalowane wcześniej z gałęzi `main` (wiersz bez `--branch`) pobiera przy każdej
+   przebudowie najnowszy, jeszcze niewydany stan. Ten opis dotyczy gałęzi `main`, która ma
+   ponad wydanie `v0.1.0` zgłoszenia błędnych werdyktów i zgodę `minos_report_consent`,
+   ponowne wysłanie po włączeniu wtyczki tego, co czekało, oraz komunikat o brakach konfiguracji
+   na każdej stronie panelu. Zanim takie forum przejdzie na tag `v0.1.0`, wyłącz
+   `minos_report_consent` i poczekaj, aż z pulpitu zniknie komunikat o wycofaniu: wydanie
+   `v0.1.0` nie umie wycofać przekazanych tekstów.
+
+   **Co sprawdzono:** wtyczka przechodzi testy na bieżącym Discourse (`latest`) w środowisku
+   testowym Discourse i z bramą testową (atrapą); te testy nie obejmują
+   produkcyjnej bramy ani produkcyjnego forum.
 
 2. Przebuduj kontener:
 

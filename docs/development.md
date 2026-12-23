@@ -576,8 +576,9 @@ to the current `v1` first.
 
 ## The mock gateway with a development Discourse
 
-The B2B route of the real gateway is not open yet. The mock in client-php answers like
-it and delivers signed verdicts; you choose each verdict with markers such as
+The real gateway's B2B route is open since 25 October 2026, but development and tests never
+use it: test traffic goes to the mock in client-php, which answers like it and delivers signed
+verdicts; you choose each verdict with markers such as
 `[minos:blokuj]` (its README has the list). Never send real users' posts to it: it keeps
 its queue as plain JSON on disk.
 
@@ -652,11 +653,11 @@ was published unchecked. Delete it (keep the tag) and re-run the failed jobs. A 
 check publishes nothing: delete the tag, fix `main`, start again from step 1. By hand:
 `.github/scripts/check-release-version.sh v0.1.0` from the repository's root.
 
-The repository is public, so a forum clones it without credentials. Until the first tag
-(`v0.1.0`, which the owner creates) the README installs from `main` and says that this is
-an interim state; once the tag exists, the install line names it
-(`git clone --branch v0.1.0 …`), so a forum takes nothing its administrator did not
-choose.
+The repository is public, so a forum clones it without credentials. The README's install line
+names the released tag (`git clone --branch v0.1.0 --depth 1 …`), so a forum takes nothing its
+administrator did not choose. Step 1's pull request moves that line, the update line and the
+README's list of what `main` has beyond the release to the new tag; it is merged just before
+the tag is pushed.
 
 Nothing in this repository enforces that only the owner tags (the session refusal lives
 outside GitHub): the owner should add a tag ruleset on `v*` that only they may bypass, or
