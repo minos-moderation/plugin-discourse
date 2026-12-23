@@ -181,8 +181,8 @@ and the verdict without its masked text, for 30 days. A table without dates
    The mark `switched_off` in the store says that entries wait for this. The switch writes
    it, or the sweeper does while the plugin is off; while it stands and the plugin is on,
    `Jobs::MinosResume`, the sweeper (before it looks for time-outs) and a submission (for its
-   own post) each restart what they touch, once per switch (`resumed_at`). 30 posts go at
-   once and 30 more every minute (`Resume::BATCH`, `EVERY_S`), each with its time-out from
+   own post) each restart what they touch, once per switch (`resumed_for`, the switch-off's
+   own `id`). 30 posts go at once and 30 more every minute (`Resume::BATCH`, `EVERY_S`), each with its time-out from
    its own turn, so a long break is no burst on the gateway, nor on Discourse's per-IP limit
    when the verdicts come back. The jobs read the switch from the settings' store
    (`Settings.enabled_now?`), past the process cache.

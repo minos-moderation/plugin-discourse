@@ -430,11 +430,16 @@ module MinosModeration
     #
     # @param entry [Hash{String => Object}] the entry as `Store` keeps it.
     # @param since [Integer] when the plugin was switched off.
+    # @param switch [String, nil] that switch-off's `id` (`Store.switched_off`); the entry
+    #   keeps it, so it is restarted once for it, within one second too.
     # @param pending [Boolean] whether the review item is still undecided.
     # @param now [Integer] the clock, in seconds.
     # @param turn [Integer] when the post is to be sent; now, or later in a long queue.
     # @return [Hash{String => Object}, nil] the entry to store, or nil to leave it.
-    def self.resumed(entry, since:, pending:, now:, turn:)
+    def self.resumed(entry, since:, switch:, pending:, now:, turn:)
+      return nil if switch && entry["resumed_for"] == switch
+
+      again = { "resumed_at" => now, "resumed_for" => switch }
       started = ->(field) { (entry["resumed_at"] || entry[field]).to_i }
       case entry["status"]
       when "queued", "sending", "submitted"
@@ -444,14 +449,14 @@ module MinosModeration
           "status" => "queued",
           "queued_at" => turn,
           "retry_at" => turn,
-          "resumed_at" => now,
+          **again,
         )
       when "received"
-        started.call("received_at") > since ? nil : entry.merge("resumed_at" => now)
+        started.call("received_at") > since ? nil : entry.merge(again)
       when "done"
         return nil if !entry["support_due"].is_a?(Integer) || started.call("support_due") > since
 
-        entry.merge("resumed_at" => now)
+        entry.merge(again)
       end
     end
 

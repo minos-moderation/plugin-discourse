@@ -22,14 +22,15 @@ module MinosModeration
   #   `original_digest` (never the unmasked text; an entry written before S8b may also
   #   have `original_title_digest`); `post_id` (of a post the failure mode published);
   #   `outcome` and `reason` (what was done, and why); `resumed_at` (when the plugin was
-  #   switched on again and the entry's clock started anew: `Resume`).
+  #   switched on again and the entry's clock started anew: `Resume`) and `resumed_for` (the
+  #   `id` of the switch-off it waited since).
   #
   # Plus, for the admin dashboard, `problem` (the gateway's last refusal of the forum's
   # configuration) and `limit` (the gateway's last "not before T": a daily limit or an
   # overload). Kept apart, so that neither hides the other; the gateway's next `202`
   # clears both. And `pause`, the shared "send nothing before T" after any refusal to be
   # retried (`Decision.pause_until`), which the next `202` clears too. And
-  # `switched_off` (`at`), while entries wait for the plugin to be switched on again
+  # `switched_off` (`at`, `id`), while entries wait for the plugin to be switched on again
   # (`Resume`). Every read-modify-write of an entry happens under {lock}.
   module Store
     # The prefix of an entry's key.
@@ -126,7 +127,8 @@ module MinosModeration
     end
 
     # @return [Hash{String => Object}, nil] since when entries wait for the plugin to be
-    #   switched on again (`at`, epoch seconds), or nil when none does.
+    #   switched on again (`at`, epoch seconds; `id`, its own for every switch-off, as two may
+    #   fall in one second), or nil when none does.
     def self.switched_off
       value = ::PluginStore.get(PLUGIN_NAME, SWITCHED_OFF)
       value.is_a?(Hash) ? value.to_h : nil
@@ -135,7 +137,7 @@ module MinosModeration
     # @param now [Integer] when the plugin was switched off.
     # @return [void]
     def self.record_switched_off(now)
-      switch_lock { ::PluginStore.set(PLUGIN_NAME, SWITCHED_OFF, { "at" => Integer(now) }) }
+      switch_lock { ::PluginStore.set(PLUGIN_NAME, SWITCHED_OFF, { "at" => Integer(now), "id" => ::SecureRandom.hex(8) }) }
     end
 
     # Forgets the mark, unless the plugin was switched off again since it was read.

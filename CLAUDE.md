@@ -28,7 +28,7 @@ the gateway delivers to a signed webhook. Part of Minos; its backlog item is
 - The oldest versions the plugin promises: Discourse `latest` (the plugin workflow's
   default core) and Ruby 3.3, tested in CI.
 - Two test tiers: `bundle exec rspec spec/lib spec/repo` runs anywhere; `spec/requests`,
-  `spec/jobs` and `spec/integration` need Discourse's plugin harness. What each file of
+  `spec/jobs`, `spec/integration` and `spec/system` (a browser) need Discourse's plugin harness. What each file of
   `lib/` may depend on: `lib/minos_moderation/CLAUDE.md`.
 - No real posts in tests: use the mock gateway from `minos-moderation/client-php`.
 - Never `git add -A` (a hook refuses it). Sessions open PRs; only the owner or the

@@ -336,6 +336,93 @@ RSpec.describe Jobs::MinosResume do
     expect(MinosModeration::Store.switched_off).to be_nil
   end
 
+  it "sends a post once for a switch off and on within one second, another one failing" do
+    ids = accept_posts
+    healthy = Fabricate(:reviewable_queued_post)
+    [reviewable.id, healthy.id].each { |id| store(submitted, id) }
+    allow(MinosModeration::Store).to receive(:update).and_wrap_original do |original, id, &block|
+      raise "awaria" if id == reviewable.id
+
+      original.call(id, &block)
+    end
+    off_and_on(after: 0)
+    3.times do
+      sweep
+      submit(healthy.id)
+    end
+    expect(ids).to eq(["discourse:#{healthy.id}.2"])
+    expect(MinosModeration::Store.switched_off).not_to be_nil
+  end
+
+  # The switch turned off "in another process": this one's cache still says on.
+  def off_elsewhere
+    SiteSetting.provider.save(:minos_enabled, "f", SiteSetting.types[:bool])
+  end
+
+  it "keeps a switch-off that comes while the pass ends, for the next time" do
+    store(submitted)
+    off_and_on(after: 0)
+    allow(MinosModeration::Decision).to receive(:resumed).and_wrap_original do |original, *args, **named|
+      result = original.call(*args, **named)
+      off_elsewhere
+      # In the same second as the switch-off the pass is about.
+      MinosModeration::Store.record_switched_off(Time.now.to_i)
+      result
+    end
+    resume
+    expect(MinosModeration::Store.switched_off).not_to be_nil
+
+    SiteSetting.provider.save(:minos_enabled, "t", SiteSetting.types[:bool])
+    freeze_time(Time.now + 3.hours)
+    sweep
+    expect(entry).to include("status" => "queued", "queued_at" => Time.now.to_i)
+    expect(reviewable.reload).to be_pending
+  end
+
+  it "applies no time-out when the plugin is switched off while the sweep resumes (F3)" do
+    SiteSetting.minos_failure_mode = "fail-open"
+    late = submitted(Time.now.to_i - timeout - 60)
+    store(late)
+    allow(MinosModeration::Resume).to receive(:run).and_wrap_original do |original, *args|
+      original.call(*args).tap { off_elsewhere }
+    end
+    sweep
+    expect(entry).to eq(late)
+    expect(reviewable.reload).to be_pending
+  end
+
+  it "sends and applies nothing when the plugin was switched off in another process (F3)" do
+    ids = accept_posts
+    waiting = submitted.merge("status" => "queued", "retry_at" => Time.now.to_i)
+    store(waiting)
+    off_elsewhere
+    submit
+    expect(ids).to be_empty
+    expect(entry).to eq(waiting)
+
+    verdict = { "status" => "ocenione", "kwalifikacja" => "bezpieczne", "kategorie" => [] }
+    received = submitted.merge("status" => "received", "received_at" => Time.now.to_i, "verdict" => verdict)
+    store(received)
+    Jobs::MinosApplyVerdict.new.execute(reviewable_id: reviewable.id)
+    expect(SiteSetting.minos_enabled).to eq(true)
+    expect(entry).to eq(received)
+    expect(reviewable.reload).to be_pending
+  end
+
+  it "gives the later posts of a long queue the failure mode when the gateway refuses for longer (F5c)" do
+    stub_const(MinosModeration::Resume, :BATCH, 1) do
+      later = Fabricate(:reviewable_queued_post)
+      [reviewable.id, later.id].each { |id| store(submitted, id) }
+      off_and_on
+      resume
+      MinosModeration::Store.record_pause(until_at: Time.now.to_i + (3 * timeout), gateway: true, http: 429, code: "x")
+      freeze_time(Time.now + 60)
+      submit(later.id)
+      expect(entry(later.id)["status"]).to eq("done")
+      expect(later.reload).to be_pending
+    end
+  end
+
   it "never breaks the administrator's change of the switch" do
     store(submitted)
     allow(MinosModeration::Store).to receive(:record_switched_off).and_raise(StandardError)

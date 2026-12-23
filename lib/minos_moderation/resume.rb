@@ -12,13 +12,15 @@ module MinosModeration
   # the database). While the mark stands and the plugin is on, whoever comes first restarts
   # an entry before touching it: `Jobs::MinosResume`, enqueued by the switch; the sweeper,
   # before it looks for posts past their time-out; a submission, for its own post. An entry is
-  # restarted once per switch, however they overlap: `resumed_at` is then after the mark.
+  # restarted once per switch, however they overlap: `resumed_for` then names the mark.
   # The mark goes once a whole pass restarted every entry; one that failed keeps it, and
   # `run` names it, so the sweeper leaves it alone until the next pass.
   #
   # A long break must not become a burst on the gateway: a pass sends {BATCH} posts at once
   # and as many every {EVERY_S} seconds after, each with its time-out counted from its own
-  # turn. The shared pause (`Store.pause`) holds as ever.
+  # turn. The shared pause (`Store.pause`) holds as ever, and a refusal that outlasts a
+  # post's time-out still gives it the failure mode at once (F5c): a queue long enough to use
+  # up a limit does that to its own later turns.
   module Resume
     # The name of the plugin's switch.
     SWITCH = "minos_enabled"
@@ -111,7 +113,7 @@ module MinosModeration
           stop = Store.switched_off != mark || !Settings.enabled_now?
           next nil if stop
 
-          Decision.resumed(entry, since: mark["at"].to_i, pending: pending, now: now, turn: turn)
+          Decision.resumed(entry, since: mark["at"].to_i, switch: mark["id"], pending: pending, now: now, turn: turn)
         end
       stop ? :stop : changed
     end

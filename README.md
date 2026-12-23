@@ -237,7 +237,11 @@ kolejce przeglądu dla moderatorów. Po **ponownym włączeniu** posty, które c
 o których nikt jeszcze nie zdecydował, są wysyłane do bramy od nowa, z nowym czasem na
 werdykt (`minos_timeout_minutes`) — wtyczka nie publikuje ich ani nie oddaje moderatorom
 tylko dlatego, że czas minął, gdy była wyłączona. Długa kolejka idzie po 30 postów na
-minutę, a każdy post ma swój pełny czas. Każda ponowna wysyłka liczy się do limitu klucza.
+minutę, a czas każdego posta liczy się od jego własnej wysyłki. Każda ponowna wysyłka liczy
+się do limitu klucza i wspólnego limitu bramy, więc bardzo długa kolejka może sama któryś z
+nich wyczerpać: jeśli brama odmówi wtedy na dłużej niż `minos_timeout_minutes`, dalsze posty
+od razu przechodzą w tryb awarii (przy `fail-open` są publikowane bez oceny). Przy długiej
+kolejce sprawdź to ustawienie, zanim włączysz wtyczkę.
 Posty, które moderator w tym czasie zatwierdził albo odrzucił, zostają takie, jakimi je
 zostawił. Werdykt, który przyszedł przed wyłączeniem, a nie został zastosowany, wtyczka
 stosuje po włączeniu.

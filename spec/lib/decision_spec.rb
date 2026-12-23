@@ -611,8 +611,8 @@ RSpec.describe "MinosModeration::Decision" do
     let(:now) { 1_000_000 }
     let(:off_at) { now - 7200 }
 
-    def resumed(entry, pending: true, turn: now)
-      decision.resumed(entry, since: off_at, pending: pending, now: now, turn: turn)
+    def resumed(entry, pending: true, turn: now, switch: "a1")
+      decision.resumed(entry, since: off_at, switch: switch, pending: pending, now: now, turn: turn)
     end
 
     it "queues a waiting post as a next attempt, its time-out counted from its turn" do
@@ -632,6 +632,7 @@ RSpec.describe "MinosModeration::Decision" do
           "queued_at" => now + 60,
           "retry_at" => now + 60,
           "resumed_at" => now,
+          "resumed_for" => "a1",
           "attempts" => 2,
           "attempt" => 2,
           "digests" => { "2" => "x" },
@@ -639,6 +640,14 @@ RSpec.describe "MinosModeration::Decision" do
         expect(decision.for_entry(again, now: now + 1200, timeout_s: 1200)).to eq(:resubmit)
         expect(resumed(again)).to be_nil, "restarted twice for one switch"
       end
+    end
+
+    it "restarts once for one switch-off within its own second, and again for the next one there" do
+      entry = { "status" => "submitted", "queued_at" => off_at - 60 }
+      again = decision.resumed(entry, since: off_at, switch: "a1", pending: true, now: off_at, turn: off_at)
+      same = { since: off_at, pending: true, now: off_at + 9, turn: off_at + 9 }
+      expect(decision.resumed(again, switch: "a1", **same)).to be_nil
+      expect(decision.resumed(again, switch: "b2", **same)).to include("resumed_for" => "b2", "queued_at" => off_at + 9)
     end
 
     it "leaves a post a person decided, one queued since, and everything finished" do
@@ -659,7 +668,7 @@ RSpec.describe "MinosModeration::Decision" do
         entry = { "status" => status, field => off_at - day, "handled_at" => now }
         expect(decision.for_entry(entry, now: now, timeout_s: 1200)).to eq(:abandon)
         again = resumed(entry, pending: false)
-        expect(again).to eq(entry.merge("resumed_at" => now))
+        expect(again).to eq(entry.merge("resumed_at" => now, "resumed_for" => "a1"))
         expect(decision.for_entry(again, now: now + 121, timeout_s: 1200)).to eq(:reapply)
         expect(decision.for_entry(again, now: now + day + 1, timeout_s: 1200)).to eq(:abandon)
         expect(resumed(again)).to be_nil

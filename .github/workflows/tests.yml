@@ -70,7 +70,8 @@ jobs:
           puts "mock gateway examples passed: #{mock.size}"
           RUBY
 
-  # The specs that need Discourse (spec/requests, spec/jobs, spec/integration), run by
+  # The specs that need Discourse (spec/requests, spec/jobs, spec/integration, and
+  # spec/system in a browser, as a job of its own: system_tests), run by
   # Discourse's own plugin workflow against core's `latest`. Its linting job is skipped:
   # the plugin's Gemfile carries rspec alone, without rubocop-discourse. The workflow is
   # pinned to the commit its moving tag v1 named on 2026-12-22.
