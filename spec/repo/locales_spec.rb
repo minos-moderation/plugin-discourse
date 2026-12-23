@@ -93,6 +93,12 @@ RSpec.describe "The plugin's locale files" do
     end
   end
 
+  it "has a text for the notice of the admin panel (shared plugin rule F8)" do
+    notice = tree("server", "pl_PL").dig("minos_moderation", "notice")
+    %w[not_ready withdrawal].each { |key| expect(notice[key]).to include("%{szczegoly}"), key }
+    expect(tree("client", "pl_PL").dig("js", "minos_moderation", "open_settings")).to be_a(String)
+  end
+
   it "has a text for every notice about reports and the consent (shared plugin rules R3, R6, R7)" do
     texts = tree("server", "pl_PL")
     problems = texts.dig("minos_moderation", "consent_problems")

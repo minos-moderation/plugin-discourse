@@ -8,7 +8,7 @@ plugin. The gateway's contract, from the client's side, is `docs/contract.md` in
 
 | Path | What |
 |---|---|
-| `plugin.rb` | Metadata, `enabled_site_setting :minos_enabled`, the key's validator (required before the settings load), the `NewPostManager` handler, the hooks of a moderator's decision and of the consent, the problem checks, the report |
+| `plugin.rb` | Metadata, `enabled_site_setting :minos_enabled`, the key's validator (required before the settings load), the `NewPostManager` handler, the hooks of a moderator's decision and of the consent, the admin panel's notice, the problem checks, the report |
 | `config/settings.yml` | The fourteen settings, all under `plugins:` |
 | `config/locales/` | Server and client strings, Polish, for `pl_PL` and `en` (see "Locales") |
 | `config/routes.rb` | `POST /minos/webhook`, through `MinosModeration::Engine` mounted at `/minos` |
@@ -19,8 +19,10 @@ plugin. The gateway's contract, from the client's side, is `docs/contract.md` in
 | `app/jobs/scheduled/minos_sweeper.rb` | Every 5 minutes: timeouts, lost retries, lost verdict jobs, old entries (`Sweep`) |
 | `app/jobs/scheduled/minos_reports.rb` | Every 5 minutes, on every site: reports of wrong verdicts and withdrawals of consent (`ReportSender`) |
 | `lib/minos_moderation/` | The plugin's classes; `lib/minos_moderation/CLAUDE.md` says which are standalone |
+| `assets/javascripts/discourse/connectors/top-notices/minos-setup-notice.gjs` | Shows `SetupNotice`'s text on every page of the admin panel; the plugin's only client code |
 | `spec/lib/`, `spec/repo/` | The standalone tier (plain rspec) |
-| `spec/requests/`, `spec/jobs/`, `spec/integration/` | The Discourse tier (plugin harness) |
+| `spec/requests/`, `spec/jobs/`, `spec/integration/`, `spec/system/` | The Discourse tier (plugin harness; `spec/system` with a browser) |
+| `spec/fixtures/agents/` | Two agent files that are wrong on purpose, for `spec/repo/claude_rules_spec.rb` |
 | `spec/fixtures/signature.json` | The gateway's signature vector, a byte-for-byte copy of client-php's `vectors/signature.json` |
 | `spec/fixtures/reader_view.json` | The corpus of posts whose sent text must hold every word a reader sees (both tiers) |
 | `spec/fixtures/no_text.json` | Posts with no text of their own (nothing sent) and controls with text (shared rule F7; both tiers) |
@@ -33,7 +35,7 @@ standard library,
 so every rule that decides what is sent and what happens to a post is proven without
 Discourse. Every Discourse touch point sits in a thin class (`settings.rb`, `store.rb`,
 `new_post_handler.rb`, `submission.rb`, `resume.rb`, `receiver.rb`, `verdict_applier.rb`, `sweep.rb`,
-`minos_gateway_problem.rb`, `verdict_report.rb`, and for the reports of wrong verdicts
+`minos_gateway_problem.rb`, `setup_notice.rb`, `verdict_report.rb`, and for the reports of wrong verdicts
 `report_store.rb`, `moderator_decision.rb`, `report_sender.rb`, `consent.rb`,
 `api_key_validator.rb`, `minos_consent_problem.rb`, `admin_alert.rb`). `verdict_report.rb` is the
 administrator's Admin → Reports table (time to verdict, verdict counts), unrelated to the
@@ -432,7 +434,7 @@ and S8b.
 | `F5d` | optional: re-send what fail-open published unassessed once the limit renews | not implemented: the rule is optional and off by default (nie wdrożono, reguła opcjonalna) |
 | `F6` | a failing row never stops a loop | `Sweep.run`, `Sweep.retain`, `Resume.run`, `ReportSender.each_row` (a `rescue` per entry, logged by step, reviewable and exception class); `spec/jobs/minos_sweeper_spec.rb` "with an entry whose handling fails", `spec/jobs/minos_resume_spec.rb` "leaves an entry whose restart failed alone, and tries it again", `spec/jobs/minos_reports_spec.rb` "never logs the key's fingerprint when a withdrawal's row fails" |
 | `F7` | no text to assess (a title alone, only an image, a video, an attachment or a link without a label, an image's `alt` notwithstanding), or a failed extraction: the failure mode; a bare URL the reader sees, and visible punctuation, are text | `Text.own_text?`, `Text::OWN_MARKUP`, `Text::NOT_TEXT`, `Text::EMPTY_BLOCKS` (only syntax that shows no character), `Submission#run` (`no_text`); `spec/lib/text_spec.rb` "a post with no text of its own", "a post of punctuation alone", `spec/fixtures/no_text.json`, `spec/lib/mock_gateway_spec.rb`, `spec/integration/text_reader_view_spec.rb`; a failed extraction (any exception) → `Submission#extract`, the failure mode at once (`extraction_failed`), the error's class alone in the log; `spec/jobs/minos_submit_spec.rb` "applies the failure mode at once when the text cannot be read" |
-| `F8` | switched on without a usable configuration: the failure mode; a fresh install is off | `minos_enabled` off by default; no key, no webhook secret or an unusable address → `Submission#run` applies `config` at once, without a request; `MinosGatewayProblem` on the dashboard; `spec/jobs/minos_submit_spec.rb` "applies the failure mode at once when the key is missing", "… when the webhook secret is missing". Odstępstwo: the notice is on the admin dashboard, not on every admin page (minos-moderation/minos#117) |
+| `F8` | switched on without a usable configuration: the failure mode; a fresh install is off | `minos_enabled` off by default; no key, no webhook secret or an unusable address → `Submission#run` applies `config` at once, without a request; `SetupNotice` on every page of the admin panel (`minos_setup_notice` of the current user, administrators only) and `MinosGatewayProblem` on the dashboard; `spec/jobs/minos_submit_spec.rb` "applies the failure mode at once when the key is missing", "… when the webhook secret is missing", `spec/requests/setup_notice_spec.rb`, `spec/system/setup_notice_spec.rb` "is on every page of the panel while the key is missing, and goes once it is there" |
 | `F9` | switched on again: what waited is re-sent with a fresh time-out | `Resume` (the switch heard through `DiscourseEvent.on`, the mark `Store.switched_off`, `Jobs::MinosResume`; first thing in `Sweep.run` and, for its own post, in `Submission#run`), `Decision.resumed`; `spec/jobs/minos_resume_spec.rb` "sends a post past its time-out again as the next attempt, and decides nothing", "does not send a post a moderator decided while the plugin was off", "applies a verdict received before the switch-off, with a fresh day to do it", `spec/lib/decision_spec.rb` "what starts again when the plugin is switched on again" |
 | `S1` | `tekst` is what the reader sees, `title`/`alt` included; nothing hidden is added | `Text.for_submission` ("What `tekst` is" above); `spec/fixtures/reader_view.json` in `spec/lib/text_spec.rb` and `spec/integration/text_reader_view_spec.rb` (`PrettyText.cook`). Odstępstwo (three cases): (1) a Markdown link `[Y](X)` is sent as `Y X` — its address (and a reference link's label) follows the word (`Text::LINK_PARTS`, pinned by `reader_view.json`, e.g. "a definition with its address on the next line"), while the reader sees `Y` alone; the rule says a link's `href` is never sent, and since 2026-11-05 that a labelled link is sent as its label alone. An HTML `<a href>` is sent as its label. (2) A BBCode image next to other text, `Zdanie [img]https://img.example.net/y.png[/img] dalej`, is sent with its address as written (the full reduction in `Text::BBCODE_IMAGE`'s comment: "the full reduction sends it, as written"), while the reader sees an image and the rule says an image's address is never sent (S1 of 2026-11-05). (3) A BBCode link with an address next to other words on its line, `Zobacz [url=https://e.example/a]tutaj[/url] koniecznie`, is sent as written, its `href` too: `Text.inline_bbcode` pairs no tag that holds a bare link's characters, while Discourse's `bbcode-inline` rule shows the reader the label `tutaj` alone (`reader_view.json` "a BBCode link next to other words is sent as written, its address too"; alone on its line the link is sent as its label). Cases (2) and (3) are checked against `PrettyText.cook` in `spec/integration/text_reader_view_spec.rb` "shows no address of … next to other words". Found in the S11f check and the whole-project review; tracked in minos-moderation/minos#136 |
 | `S2` | links, domains, first post; never account data | `Scores.request_body` (`META_KEYS`), `Submission#link_domains`; `spec/lib/scores_spec.rb` "never carries an author's e-mail, IP address or id", `spec/jobs/minos_submit_spec.rb` "sends the text, the profile and two signals with the key, and nothing about the author". Odstępstwo against the 2026-11-05 wording (an image's address is not a link): `Text.link_count` and `Text.link_hosts` (`Text::LINK`, every `http(s)://` address in the raw text) count an image's address in `meta.links` and list its host in `meta.link_domains` — a Markdown image, `[img]` and `<img src>` alike (`spec/lib/text_spec.rb` "lists the hosts of links and images, once each, …" pins it). Found in the S11f check; tracked in minos-moderation/minos#136 |
@@ -513,6 +515,10 @@ HTTP. It needs a checkout of `minos-moderation/client-php` and `php` with ext-cu
 ```bash
 git clone https://github.com/minos-moderation/client-php.git ../client-php
 MINOS_CLIENT_PHP=../client-php bundle exec rspec spec/lib/mock_gateway_spec.rb
+`spec/system` opens a browser and needs the compiled client code: `script/assemble_ember_build.rb`
+once, then `LOAD_PLUGINS=1 RAILS_ENV=test bin/rails runner "Plugin::JsManager.new.compile!"`
+after a change of `assets/`. In CI Discourse's workflow runs it as a job of its own.
+
 ```
 
 Without `MINOS_CLIENT_PHP` that group is skipped, and so is
@@ -525,7 +531,7 @@ mock-gateway example that did not pass, fails the job. The Discourse tier keeps 
 group pending: it runs inside Discourse's own test container through the reusable
 workflow, which has no PHP and no step of ours to install it.
 
-**Discourse tier** — `spec/requests`, `spec/jobs`, `spec/integration`, written for the
+**Discourse tier** — `spec/requests`, `spec/jobs`, `spec/integration`, `spec/system`, written for the
 plugin harness (`fab!`, `Fabricate`, `SiteSetting`, `stub_request`,
 `expect_enqueued_with`). They run inside a Discourse checkout with the plugin in
 `plugins/`:
@@ -615,7 +621,8 @@ with it every censored post was left to the moderators (`mask_unmappable`).
   Polish words (`publikuj_ocenzurowany`, `zostaw_moderatorom`, `odrzuc`); `fail-open`,
   `fail-closed` and the profile names are the contract's own terms. The values are
   stored, so they are never renamed.
-- The client files hold only the product name: the plugin has no client-side UI.
+- The client files hold the product name and the label of the admin notice's link; the
+  notice's text itself comes from the server files.
 
 ## Releasing
 
@@ -748,7 +755,16 @@ Verified in Discourse's source (`main`, September 2026) or in
 - the reusable CI workflow `discourse/.github/.github/workflows/discourse-plugin.yml`
   (tag `v1`, pinned by its commit) and its inputs `name` and `skip_linting`.
 
-Not verified (no Discourse checkout here; only CI runs the Discourse tier):
+- for the admin panel's notice (`main`, December 2026): the outlet `top-notices` in
+  `app/templates/application.gjs`, right after `<GlobalNotice />` on every route, the admin
+  panel's included (its own template has no outlet); a connector by its path
+  `connectors/<outlet>/<name>.gjs`; `add_to_serializer(:current_user, …, include_condition:)`
+  (nothing while the plugin is disabled, whose client code is not served either);
+  `MessageBus.publish(…, group_ids:)`. A problem check is shown on the dashboard alone;
+- `GroupMessage.create(group, type, limit_once_per:, message_params:)`, limited per group and
+  type; `PluginStoreRow`'s unique index on the plugin's name and the key;
+
+Not verified:
 
 - that the Discourse-tier specs added after the first CI run pass as written.
   `text_reader_view_spec.rb` ran against `PrettyText.cook` in CI (runs 40664872308 and
@@ -768,6 +784,10 @@ Not verified (no Discourse checkout here; only CI runs the Discourse tier):
   `plugin.rb` registers the problem check only when `register_problem_check` exists).
   `plugin.rb` sets no `required_version`; the promise is `latest`, tested in CI;
 - whether a problem check's message is re-rendered later from its stored details with
+- A missing address, key or secret, and an open withdrawal, are on every page of the admin
+  panel (`SetupNotice`) while the plugin is enabled: Discourse serves a disabled plugin no
+  client code, so then only the dashboard and the messages tell. The page's text is as of its
+  loading, or of the last change of a plugin setting.
   the same text (the details carry the finished Polish sentence, so it should be);
 - `NewPostManager` handlers after a development-mode code reload (the handler is added
   once, in `after_initialize`, like core's poll plugin does).

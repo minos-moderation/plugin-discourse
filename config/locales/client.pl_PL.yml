@@ -1,6 +1,7 @@
 # Polish, like the server strings; the pl_PL and en files carry the same text on purpose
-# (docs/development.md). The plugin has no client-side UI yet.
+# (docs/development.md). The texts of the notice itself come from the server files.
 pl_PL:
   js:
     minos_moderation:
       title: "Minos — moderacja postów"
+      open_settings: "Otwórz ustawienia wtyczki Minos"

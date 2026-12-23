@@ -44,6 +44,17 @@ after_initialize do
     MinosModeration::Consent.setting_changed(name, old_value, new_value)
   end
 
+  # What keeps the plugin from working, on every page of the admin panel (shared plugin rule
+  # F8): administrators only, and only while the plugin is enabled.
+  add_to_serializer(
+    :current_user,
+    :minos_setup_notice,
+    include_condition: -> { object.admin? },
+  ) { MinosModeration::SetupNotice.text }
+  DiscourseEvent.on(:site_setting_changed) do |name, _old_value, _new_value|
+    MinosModeration::SetupNotice.setting_changed(name)
+  end
+
   # A moderator's decision against a verdict (shared plugin rule R1), while enabled (F3).
   on(:reviewable_transitioned_to) do |status, reviewable, acting_user: nil, **|
     MinosModeration::ModeratorDecision.transitioned(status, reviewable, acting_user)

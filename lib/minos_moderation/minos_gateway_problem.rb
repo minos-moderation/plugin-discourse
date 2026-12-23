@@ -32,10 +32,7 @@ module MinosModeration
 
     # @return [Array<String>] one Polish sentence fragment per thing that is wrong.
     def details
-      found = []
-      found << text("invalid_url") if Scores.endpoint(Settings.gateway_url).nil?
-      found << text("missing_key") if Settings.api_key.empty?
-      found << text("missing_secret") if Settings.webhook_secret.empty?
+      found = SetupNotice.missing.map { |key| text(key) }
       stored = Store.problem
       if stored
         reason = STORED.include?(stored["reason"]) ? stored["reason"] : "unexpected"

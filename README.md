@@ -130,7 +130,12 @@ przekierowaniami.
    **klucz** (zaczyna się od `wgb2b_`) i jednorazowo **sekret webhooka**.
 4. W panelu administratora: **Ustawienia → Wtyczki**, filtr `minos`. Wpisz klucz i sekret,
    wybierz profil i zachowanie, na końcu włącz `minos_enabled`.
-5. Sprawdź **pulpit administratora**: jeśli czegoś brakuje albo brama odrzuca konfigurację
+5. Jeśli wtyczka jest włączona, a brakuje klucza, sekretu webhooka albo poprawnego adresu
+   bramy, **na górze każdej strony panelu administratora** widać komunikat, czego brakuje, z
+   odnośnikiem do ustawień; znika, gdy uzupełnisz ustawienie (po samym włączeniu wtyczki
+   odśwież stronę). Do tego czasu nowe posty przechodzą w tryb awarii. Ten sam komunikat mówi
+   o wycofaniu zgody, którego brama jeszcze nie potwierdziła.
+6. Sprawdź **pulpit administratora**: jeśli czegoś brakuje albo brama odrzuca konfigurację
    (np. zły klucz, profil spoza listy klucza), zobaczysz tam komunikat z kodem błędu. Tam
    też pojawia się informacja, do której godziny brama nie przyjmuje postów (wyczerpany
    dobowy limit klucza, przeciążenie).

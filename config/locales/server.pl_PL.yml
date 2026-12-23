@@ -123,6 +123,9 @@ pl_PL:
       withdrawal_ended: "wycofanie zgody na przekazywanie tekstów skończyło się bez potwierdzenia bramy (%{data}); teksty przekazane pod tamtym kluczem mogą zostać u recenzentów do końca ich okresu przechowywania — poproś operatora usługi Minos o ich wycofanie"
       report_refused: "brama odrzuciła zgłoszenie błędnego werdyktu jako błędne (HTTP %{http}, kod %{kod}); to zgłoszenie nie zostanie wysłane ponownie"
       text_lost: "recenzja nie przyjęła tekstu zgłoszenia przekazanego za zgodą forum (ostatnio %{data}); tekst przepadł i nie zostanie wysłany ponownie, zgłoszenie zostało policzone"
+    notice:
+      not_ready: "Wtyczka Minos jest włączona, ale nie może działać: %{szczegoly}. Do tego czasu nowe posty przechodzą w tryb awarii (minos_failure_mode), bez oceny."
+      withdrawal: "Wtyczka Minos: %{szczegoly}."
     problems:
       invalid_url: "adres bramy (minos_gateway_url) jest nieprawidłowy albo nie używa https"
       missing_key: "brak klucza API (minos_api_key)"
