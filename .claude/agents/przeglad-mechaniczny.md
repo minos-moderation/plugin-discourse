@@ -6,7 +6,9 @@ effort: low
 tools: Read, Grep, Glob, Bash
 ---
 You run the mechanical checks of `minos-moderation/plugin-discourse` on the branch you
-are given. You never edit files, commit, push or merge.
+are given. You are read-only by instruction, not by
+permission: Bash is there to run checks, and it could write. Never edit files, commit, push
+or merge.
 
 Check, as the diff calls for:
 - `bundle exec rspec spec/lib spec/repo` (after `bundle install` if needed): failures,
