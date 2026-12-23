@@ -68,7 +68,8 @@ Kilka zasad, które zawsze obowiązują:
   podpowiedzią w notatce. Dotyczy to także `fail-open`: taki post nigdy nie jest
   publikowany bez oceny.
 - **Zmiana w kolejce.** Jeśli moderator zmieni treść posta w kolejce, zanim przyjdzie
-  werdykt, werdykt dotyczy już innego tekstu — post czeka na decyzję moderatora.
+  werdykt, werdykt dotyczy już innego tekstu — post czeka na decyzję moderatora. Zmieniony
+  tekst nie jest wysyłany do oceny ponownie.
 - **Maskowanie tylko pewne.** Jeśli zamaskowanych fragmentów nie da się bezpiecznie
   nanieść na treść w Markdownie albo zapisana w kolejce treść nie jest dokładnie
   zamaskowana, post nie jest publikowany, tylko czeka na moderatora.
