@@ -41,6 +41,16 @@ module MinosModeration
       nil
     end
 
+    # What a page starts with: the text, and the channel's last message id read BEFORE it. The
+    # client subscribes from that id, so a change made while the page was loading, before its
+    # first poll, still reaches it; from "now" on it would be lost until the next load.
+    #
+    # @return [Hash{Symbol => Object}] `last_id` and `text` (nil: no notice).
+    def self.for_page
+      last_id = ::MessageBus.last_id(CHANNEL)
+      { last_id: last_id, text: text }
+    end
+
     # Tells the open pages of the admin panel after a setting of the plugin changed.
     #
     # @param name [Symbol, String] the setting that changed.

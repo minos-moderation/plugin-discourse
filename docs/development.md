@@ -787,7 +787,8 @@ Not verified:
 - A missing address, key or secret, and an open withdrawal, are on every page of the admin
   panel (`SetupNotice`) while the plugin is enabled: Discourse serves a disabled plugin no
   client code, so then only the dashboard and the messages tell. The page's text is as of its
-  loading, or of the last change of a plugin setting.
+  loading, or of the last change of a plugin setting: the page subscribes from the channel's
+  position its text was read at (`SetupNotice.for_page`), so a change during the load counts.
 - Configuration errors reach the admin dashboard through a problem check; on a
   Discourse without `register_problem_check` they reach only the log.
 - The reduction of `tekst` models markdown-it and Discourse's BBCode rules; it is not

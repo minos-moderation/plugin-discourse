@@ -50,7 +50,7 @@ after_initialize do
     :current_user,
     :minos_setup_notice,
     include_condition: -> { object.admin? },
-  ) { MinosModeration::SetupNotice.text }
+  ) { MinosModeration::SetupNotice.for_page }
   DiscourseEvent.on(:site_setting_changed) do |name, _old_value, _new_value|
     MinosModeration::SetupNotice.setting_changed(name)
   end

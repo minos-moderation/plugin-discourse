@@ -23,6 +23,19 @@ describe "The notice of the Minos plugin in the admin panel" do
     expect(page).to have_no_css(".minos-setup-notice")
   end
 
+  # The page's data is older than the change, and the change older than the page's first poll:
+  # the order a fast change after a page load takes by chance, here every time.
+  it "goes without a reload when the key was set while the page was loading" do
+    before_the_key = MinosModeration::SetupNotice.for_page
+    expect(before_the_key[:text]).to include("minos_api_key")
+    SiteSetting.minos_api_key = "wgb2b_klucz_testowy_0000000000000000"
+    MinosModeration::SetupNotice.stubs(:for_page).returns(before_the_key)
+
+    visit("/admin/logs/staff_action_logs")
+    expect(page).to have_css(".admin-contents")
+    expect(page).to have_no_css(".minos-setup-notice")
+  end
+
   it "is not on the forum's own pages" do
     visit("/admin/plugins")
     expect(page).to have_css(".minos-setup-notice")

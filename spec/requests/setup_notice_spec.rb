@@ -32,7 +32,7 @@ RSpec.describe "The admin panel's notice", type: :request do
   }.each do |setting, value|
     it "names #{setting} when it is missing or unusable, and nothing else" do
       SiteSetting.set(setting, value)
-      notice = current_user_as(admin)["minos_setup_notice"]
+      notice = current_user_as(admin).dig("minos_setup_notice", "text")
       expect(notice).to include(setting, "tryb awarii")
       (%w[minos_api_key minos_webhook_secret minos_gateway_url] - [setting]).each do |other|
         expect(notice).not_to include(other)
@@ -41,7 +41,7 @@ RSpec.describe "The admin panel's notice", type: :request do
   end
 
   it "is empty once everything is there, and absent while the plugin is disabled" do
-    expect(current_user_as(admin)["minos_setup_notice"]).to be_nil
+    expect(current_user_as(admin).dig("minos_setup_notice", "text")).to be_nil
     SiteSetting.minos_api_key = ""
     SiteSetting.minos_enabled = false
     expect(current_user_as(admin)).not_to have_key("minos_setup_notice")
@@ -57,7 +57,7 @@ RSpec.describe "The admin panel's notice", type: :request do
   it "tells of a withdrawal of consent the gateway has not confirmed (R6)" do
     SiteSetting.minos_report_consent = true
     SiteSetting.minos_report_consent = false
-    expect(current_user_as(admin)["minos_setup_notice"]).to include("wycofanie zgody")
+    expect(current_user_as(admin).dig("minos_setup_notice", "text")).to include("wycofanie zgody")
   end
 
   it "goes to the open pages of administrators only, when a setting of the plugin changes" do
@@ -71,8 +71,19 @@ RSpec.describe "The admin panel's notice", type: :request do
     expect(messages.map(&:group_ids).uniq).to eq([[Group::AUTO_GROUPS[:admins]]])
   end
 
+  it "starts a page at the channel's position read before its text, so no change is lost" do
+    SiteSetting.minos_api_key = ""
+    position = MessageBus.last_id(MinosModeration::SetupNotice::CHANNEL)
+    MinosModeration::SetupNotice.stubs(:text).with do
+      # A change while the page is being built.
+      MessageBus.publish(MinosModeration::SetupNotice::CHANNEL, { text: nil })
+      true
+    end.returns("stary komunikat")
+    expect(current_user_as(admin)["minos_setup_notice"]).to eq("last_id" => position, "text" => "stary komunikat")
+  end
+
   it "never breaks a page when it cannot be built" do
     MinosModeration::MinosConsentProblem.stubs(:withdrawals).raises("baza nie odpowiada")
-    expect(current_user_as(admin)["minos_setup_notice"]).to be_nil
+    expect(current_user_as(admin).dig("minos_setup_notice", "text")).to be_nil
   end
 end

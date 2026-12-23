@@ -15,12 +15,18 @@ export default class MinosSetupNotice extends Component {
   @service messageBus;
   @service router;
 
-  @tracked text = this.currentUser?.minos_setup_notice;
+  @tracked text = this.currentUser?.minos_setup_notice?.text;
 
   constructor() {
     super(...arguments);
     if (this.currentUser?.admin) {
-      this.messageBus.subscribe(CHANNEL, this.changed);
+      // From the id the page's text was read at: what changed before this page's first poll
+      // is delivered too.
+      this.messageBus.subscribe(
+        CHANNEL,
+        this.changed,
+        this.currentUser.minos_setup_notice?.last_id
+      );
     }
   }
 
@@ -32,8 +38,10 @@ export default class MinosSetupNotice extends Component {
   }
 
   @bind
-  changed({ text }) {
+  changed({ text }, _globalId, messageId) {
     this.text = text;
+    // The outlet may render this again without a page load: it starts from here then.
+    this.currentUser.set("minos_setup_notice", { text, last_id: messageId });
   }
 
   get visible() {
